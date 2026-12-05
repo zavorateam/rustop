@@ -9,6 +9,7 @@ use std::thread;
 
 const MAX_COMMAND_OUTPUT: usize = 256 * 1024;
 const MAX_POOL_INPUT: usize = 16 * 1024;
+const MAX_SANITIZE_INPUT: usize = 64 * 1024;
 const MAX_FFI_OUTPUT: usize = 1024 * 1024;
 const MAX_WORKERS: usize = 8;
 
@@ -199,6 +200,90 @@ fn collect_all(pools: &[&str]) -> Result<Vec<u8>, ()> {
     Ok(output.into_bytes())
 }
 
+#[derive(Clone, Copy)]
+enum TerminalState {
+    Ground,
+    Escape,
+    Csi,
+    StringSequence,
+    StringEscape,
+}
+
+fn is_bidi_control(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x206F
+    )
+}
+
+fn sanitize_terminal_text(input: &[u8], replacement: u8) -> Vec<u8> {
+    let decoded = String::from_utf8_lossy(input);
+    let replacement = if (0x20..=0x7E).contains(&replacement) {
+        char::from(replacement)
+    } else {
+        ' '
+    };
+    let mut output = String::with_capacity(decoded.len());
+    let mut state = TerminalState::Ground;
+
+    for character in decoded.chars() {
+        state = match state {
+            TerminalState::Ground => match character {
+                '\u{001B}' => TerminalState::Escape,
+                '\u{009B}' => TerminalState::Csi,
+                '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                    TerminalState::StringSequence
+                }
+                '\u{009C}' => TerminalState::Ground,
+                value if is_bidi_control(value) => TerminalState::Ground,
+                value if value.is_control() => {
+                    output.push(replacement);
+                    TerminalState::Ground
+                }
+                value => {
+                    output.push(value);
+                    TerminalState::Ground
+                }
+            },
+            TerminalState::Escape => match character {
+                '[' => TerminalState::Csi,
+                ']' | 'P' | 'X' | '^' | '_' => TerminalState::StringSequence,
+                '\u{001B}' => TerminalState::Escape,
+                _ => TerminalState::Ground,
+            },
+            TerminalState::Csi => {
+                if ('\u{0040}'..='\u{007E}').contains(&character) {
+                    TerminalState::Ground
+                } else if character == '\u{001B}' {
+                    TerminalState::Escape
+                } else {
+                    TerminalState::Csi
+                }
+            }
+            TerminalState::StringSequence => {
+                if character == '\u{0007}' || character == '\u{009C}' {
+                    TerminalState::Ground
+                } else if character == '\u{001B}' {
+                    TerminalState::StringEscape
+                } else {
+                    TerminalState::StringSequence
+                }
+            }
+            TerminalState::StringEscape => {
+                if character == '\\' {
+                    TerminalState::Ground
+                } else if character == '\u{001B}' {
+                    TerminalState::StringEscape
+                } else {
+                    TerminalState::StringSequence
+                }
+            }
+        };
+    }
+
+    output.into_bytes()
+}
+
 fn copy_to_ffi_buffer(destination: *mut u8, capacity: usize, data: &[u8]) -> isize {
     if data.len() > capacity || (!data.is_empty() && destination.is_null()) {
         return -2;
@@ -210,6 +295,36 @@ fn copy_to_ffi_buffer(destination: *mut u8, capacity: usize, data: &[u8]) -> isi
         }
     }
     isize::try_from(data.len()).unwrap_or(-2)
+}
+
+/// Sanitizes untrusted UTF-8 text before it is written to a terminal.
+///
+/// # Safety
+/// When input_len is nonzero, input must point to a readable region of at
+/// least input_len bytes. When capacity is nonzero, destination must point to
+/// a writable region of at least capacity bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustop_terminal_sanitize(
+    input: *const u8,
+    input_len: usize,
+    replacement: u8,
+    destination: *mut u8,
+    capacity: usize,
+) -> isize {
+    std::panic::catch_unwind(|| {
+        if input_len > MAX_SANITIZE_INPUT || (input_len > 0 && input.is_null()) {
+            return -2;
+        }
+        let input_bytes: &[u8] = if input_len == 0 {
+            &[]
+        } else {
+            // The caller supplies a readable buffer of at least input_len bytes.
+            unsafe { std::slice::from_raw_parts(input, input_len) }
+        };
+        let output = sanitize_terminal_text(input_bytes, replacement);
+        copy_to_ffi_buffer(destination, capacity, &output)
+    })
+    .unwrap_or(-1)
 }
 
 /// Lists validated, percent-encoded ZFS pool names as newline-separated UTF-8.
@@ -280,6 +395,31 @@ pub unsafe extern "C" fn rustop_freebsd_zfs_collect(
 #[cfg(test)]
 mod tests {
     use super::{DatasetStats, encode_pool_name, parse_dataset_stats, valid_pool_name};
+
+    #[test]
+    fn removes_terminal_control_sequences_and_bidi_controls() {
+        let input = concat!(
+            "plain",
+            "\u{001B}[31mred\u{001B}[0m",
+            "\u{001B}]52;c;clipboard\u{0007}",
+            "tail",
+            "\u{009B}2J",
+            "\n",
+            "\u{202E}",
+            "done",
+        );
+        let output = sanitize_terminal_text(input.as_bytes(), b' ');
+        assert_eq!(String::from_utf8(output).unwrap(), "plainredtail done");
+    }
+
+    #[test]
+    fn discards_unterminated_terminal_sequences_and_replaces_invalid_utf8() {
+        let output = sanitize_terminal_text(b"safe\x1B]52;clipboard", b' ');
+        assert_eq!(String::from_utf8(output).unwrap(), "safe");
+
+        let output = sanitize_terminal_text(&[b'a', 0xFF, b'\n', 0x1B, b'[', b'2', b'J'], b'\x1B');
+        assert_eq!(String::from_utf8(output).unwrap(), "a\u{FFFD} ");
+    }
 
     #[test]
     fn encodes_pool_separator_without_accepting_shell_syntax() {
