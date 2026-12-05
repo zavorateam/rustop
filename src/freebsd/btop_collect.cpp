@@ -573,7 +573,7 @@ namespace Mem {
 			}
 
 			constexpr size_t output_capacity = 1024 * 1024;
-			static vector<unsigned char> output(output_capacity);
+			static thread_local vector<unsigned char> output(output_capacity);
 			const auto result = rustop_freebsd_zfs_collect(
 				reinterpret_cast<const unsigned char*>(pool_names.data()), pool_names.size(),
 				output.data(), output.size()
