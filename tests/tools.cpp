@@ -8,6 +8,9 @@
 
 #include "btop_tools.hpp"
 #include "btop_config.hpp"
+#ifdef __linux__
+	#include "linux/btop_cgroup.hpp"
+#endif
 
 TEST(tools, string_split) {
 	EXPECT_EQ(Tools::ssplit(""), std::vector<std::string> {});
@@ -192,3 +195,43 @@ TEST(tools, terminal_control_sequences_are_removed) {
 
 	EXPECT_EQ(Tools::replace_ascii_control("safe\x1B[31m", '\n'), "safe");
 }
+
+
+#ifdef __linux__
+TEST(cgroup, parses_cpu_and_memory_limits) {
+	EXPECT_DOUBLE_EQ(Cgroup::parse_cpu_max("150000 100000\n").value(), 1.5);
+	EXPECT_FALSE(Cgroup::parse_cpu_max("max 100000").has_value());
+	EXPECT_EQ(Cgroup::parse_limit("4096\n").value(), 4096U);
+	EXPECT_FALSE(Cgroup::parse_limit("max\n").has_value());
+	EXPECT_FALSE(Cgroup::parse_limit("-1").has_value());
+}
+
+TEST(cgroup, parses_pressure_average_values) {
+	Cgroup::pressure_info pressure;
+	ASSERT_TRUE(Cgroup::parse_pressure(
+		"some avg10=1.25 avg60=2.50 avg300=3.75 total=1000\n"
+		"full avg10=0.25 avg60=0.50 avg300=0.75 total=200\n",
+		pressure
+	));
+	ASSERT_TRUE(pressure.some_avg10.has_value());
+	ASSERT_TRUE(pressure.full_avg10.has_value());
+	EXPECT_DOUBLE_EQ(*pressure.some_avg10, 1.25);
+	EXPECT_DOUBLE_EQ(*pressure.full_avg10, 0.25);
+}
+
+TEST(cgroup, resolves_unified_mount_and_decodes_mount_paths) {
+	const auto path = Cgroup::locate_current_cgroup(
+		"0::/user.slice/example.scope\n",
+		"29 23 0:26 / /sys/fs/cgroup\\040unified rw,nosuid,nodev,noexec,relatime - cgroup2 cgroup rw\n"
+	);
+	ASSERT_TRUE(path.has_value());
+	EXPECT_EQ(*path, std::filesystem::path("/sys/fs/cgroup unified/user.slice/example.scope"));
+}
+
+TEST(cgroup, rejects_parent_traversal) {
+	EXPECT_FALSE(Cgroup::locate_current_cgroup(
+		"0::/../../etc\n",
+		"29 23 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n"
+	).has_value());
+}
+#endif

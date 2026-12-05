@@ -36,6 +36,9 @@ tab-size = 4
 #include "btop_shared.hpp"
 #include "btop_theme.hpp"
 #include "btop_tools.hpp"
+#ifdef __linux__
+	#include "linux/btop_cgroup.hpp"
+#endif
 
 using std::array;
 using std::clamp;
@@ -968,8 +971,14 @@ namespace Cpu {
 				load_avg += fmt::format(" {:.2f}", val);
 			}
 
-			int len = load_avg_pre.size() + load_avg.size();
-			out += Mv::to(b_y + cy, b_x + 1) + string(max(b_width - len - 2, 0), ' ') + Theme::c("main_fg") + Fx::b + load_avg_pre + Fx::ub + load_avg;
+			string footer = load_avg_pre + load_avg;
+		#ifdef __linux__
+			if (const auto cgroup = Cgroup::summary(); not cgroup.empty())
+				footer += " | " + cgroup;
+		#endif
+			footer = uresize(footer, max(b_width - 2, 0));
+			const auto footer_width = static_cast<int>(ulen(footer));
+			out += Mv::to(b_y + cy, b_x + 1) + string(max(b_width - footer_width - 2, 0), ' ') + Theme::c("main_fg") + Fx::b + footer;
 		}
 
 	#ifdef GPU_SUPPORT
