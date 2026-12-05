@@ -16,7 +16,8 @@ indent = tab
 tab-size = 4
 */
 #include <arpa/inet.h>
-#include <cstdio>
+#include <charconv>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <libproc.h>
@@ -55,7 +56,6 @@ tab-size = 4
 #include <fstream>
 #include <numeric>
 #include <ranges>
-#include <regex>
 #include <string>
 #include <memory>
 #include <utility>
@@ -73,6 +73,14 @@ using std::ifstream, std::numeric_limits, std::streamsize, std::round, std::max,
 namespace fs = std::filesystem;
 namespace rng = std::ranges;
 using namespace Tools;
+
+#ifdef RUSTOP_FREEBSD_ZFS
+extern "C" {
+std::ptrdiff_t rustop_freebsd_zfs_list_pools(unsigned char* destination, size_t capacity) noexcept;
+std::ptrdiff_t rustop_freebsd_zfs_collect(const unsigned char* pools, size_t pools_len,
+                                          unsigned char* destination, size_t capacity) noexcept;
+}
+#endif
 
 //? --------------------------------------------------- FUNCTIONS -----------------------------------------------------
 
@@ -501,29 +509,31 @@ namespace Mem {
 		while (cmp_greater(disk.io_activity.size(), width * 2)) disk.io_activity.pop_front();
 	}
 
-	class PipeWrapper {
-		public:
-			PipeWrapper(const char *file, const char *mode) {fd = popen(file, mode);}
-			virtual ~PipeWrapper() {if (fd) pclose(fd);}
-			auto operator()() -> FILE* { return fd;};
-		private:
-			FILE *fd;
-	};
-
-	// find all zpools in the system. Do this only at startup.
+	// Enumerate pools through the Rust backend. It uses absolute executable
+	// paths, a cleared environment, bounded output and no shell interpreter.
 	void get_zpools() {
-		std::regex toReplace("\\.");
-		PipeWrapper poolPipe = PipeWrapper("zpool list -H -o name", "r");
-
-		while (not std::feof(poolPipe())) {
-			char poolName[512];
-			size_t len = 512;
-			if (fgets(poolName, len, poolPipe())) {
-				poolName[strcspn(poolName, "\n")] = 0;
-				Logger::debug("zpool found: {}", poolName);
-				Mem::zpools.push_back(std::regex_replace(poolName, toReplace, "%25"));
-			}
+#ifdef RUSTOP_FREEBSD_ZFS
+		constexpr size_t output_capacity = 64 * 1024;
+		vector<unsigned char> output(output_capacity);
+		const auto result = rustop_freebsd_zfs_list_pools(output.data(), output.size());
+		if (result < 0 || static_cast<size_t>(result) > output.size()) {
+			Logger::warning("Could not enumerate ZFS pools through the Rust backend");
+			return;
 		}
+
+		size_t offset = 0;
+		const auto output_size = static_cast<size_t>(result);
+		while (offset < output_size) {
+			size_t end = offset;
+			while (end < output_size && output[end] != static_cast<unsigned char>('\n')) ++end;
+			if (end > offset) {
+				string pool_name(reinterpret_cast<const char*>(output.data() + offset), end - offset);
+				Logger::debug("zpool found: {}", pool_name);
+				Mem::zpools.push_back(std::move(pool_name));
+			}
+			offset = end + 1;
+		}
+#endif
 	}
 
 	void collect_disk(std::unordered_map<string, disk_info> &disks, std::unordered_map<string, string> &mapping) {
@@ -552,41 +562,55 @@ namespace Mem {
 			}
 		}
 
-		// this code is for ZFS mounts
-		for (const auto &poolName : Mem::zpools) {
-			char sysCtl[1024];
-			snprintf(sysCtl, sizeof(sysCtl), "sysctl kstat.zfs.%s.dataset | grep -E \'dataset_name|nread|nwritten\'", poolName.c_str());
-			PipeWrapper f = PipeWrapper(sysCtl, "r");
-			if (f()) {
-				char buf[512];
-				size_t len = 512;
-				uint64_t nread = 0, nwritten = 0;
-				while (not std::feof(f())) {
-					if (fgets(buf, len, f())) {
-						char *name = std::strtok(buf, ": \n");
-						char *value = std::strtok(nullptr, ": \n");
-						if (string(name).find("dataset_name") != string::npos) {
-							// create entry if datasetname matches with anything in mapping
-							// relies on the fact that the dataset name is last value in the list
-							// alternatively you could parse the objset-0x... when this changes, you have a new entry
-							string datasetname = string(value);// this is the zfs volume, like 'zroot/usr/home' -> this maps onto the device we get back from getmntinfo(3)
-							if (mapping.contains(datasetname)) {
-								string mountpoint = mapping.at(datasetname);
+		// ZFS queries are delegated to Rust; all inputs are passed as data, never shell text.
+#ifdef RUSTOP_FREEBSD_ZFS
+		if (not Mem::zpools.empty()) {
+			string pool_names;
+			for (const auto& pool_name : Mem::zpools) {
+				pool_names += pool_name;
+				pool_names.push_back('\n');
+			}
+
+			constexpr size_t output_capacity = 1024 * 1024;
+			vector<unsigned char> output(output_capacity);
+			const auto result = rustop_freebsd_zfs_collect(
+				reinterpret_cast<const unsigned char*>(pool_names.data()), pool_names.size(),
+				output.data(), output.size()
+			);
+			if (result < 0 || static_cast<size_t>(result) > output.size()) {
+				Logger::warning("Could not collect ZFS dataset statistics through the Rust backend");
+			} else {
+				const string rows(reinterpret_cast<const char*>(output.data()), static_cast<size_t>(result));
+				size_t offset = 0;
+				while (offset < rows.size()) {
+					const auto line_end = rows.find('\n', offset);
+					const auto line = rows.substr(offset, line_end == string::npos ? string::npos : line_end - offset);
+					const auto name_end = line.find('\t');
+					const auto read_end = name_end == string::npos ? string::npos : line.find('\t', name_end + 1);
+					if (name_end != string::npos && read_end != string::npos) {
+						const auto read_text = line.substr(name_end + 1, read_end - name_end - 1);
+						const auto written_text = line.substr(read_end + 1);
+						uint64_t nread = 0;
+						uint64_t nwritten = 0;
+						const auto read_result = std::from_chars(read_text.data(), read_text.data() + read_text.size(), nread);
+						const auto written_result = std::from_chars(written_text.data(), written_text.data() + written_text.size(), nwritten);
+						if (read_result.ec == std::errc{} && read_result.ptr == read_text.data() + read_text.size()
+							&& written_result.ec == std::errc{} && written_result.ptr == written_text.data() + written_text.size()) {
+							const auto dataset_name = line.substr(0, name_end);
+							if (mapping.contains(dataset_name)) {
+								const string& mountpoint = mapping.at(dataset_name);
 								if (disks.contains(mountpoint)) {
 									auto& disk = disks.at(mountpoint);
 									assign_values(disk, nread, nwritten);
 								}
 							}
-						} else if (string(name).find("nread") != string::npos) {
-							nread = atoll(value);
-						} else if (string(name).find("nwritten") != string::npos) {
-							nwritten = atoll(value);
 						}
 					}
+					offset = line_end == string::npos ? rows.size() : line_end + 1;
 				}
 			}
 		}
-
+#endif
 	}
 
 	auto collect(bool no_update) -> mem_info & {
