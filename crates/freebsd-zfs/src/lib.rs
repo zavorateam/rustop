@@ -473,7 +473,6 @@ mod tests {
         assert_eq!(String::from_utf8(output).unwrap(), "a\u{FFFD} ");
     }
 
-
     #[test]
     fn terminates_commands_that_exceed_the_deadline() {
         let started = Instant::now();
