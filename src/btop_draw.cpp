@@ -382,6 +382,7 @@ namespace Draw {
 
 		}
 
+		clock_str = replace_ascii_control(clock_str);
 		clock_str = uresize(clock_str, std::max(10, width - 66 - (Term::width >= 100 and Config::getB("show_battery") and Cpu::has_battery ? 22 : 0)));
 		out.clear();
 

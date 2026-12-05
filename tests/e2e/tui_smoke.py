@@ -171,11 +171,18 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
                 stream.feed(chunk.decode("utf-8", errors="replace"))
 
             display = "\n".join(screen.display)
+            display_lower = display.lower()
             elapsed = time.monotonic() - started
-            if not snapshot_written and elapsed >= 1.0 and display.strip():
+            has_cpu_panel = "cpu" in display_lower
+            has_sanitized_process = "evil" in display_lower
+            if not snapshot_written and elapsed >= 1.0 and has_cpu_panel and has_sanitized_process:
                 write_svg(screen, artifact)
                 snapshot_written = True
-            if not sent_quit and (snapshot_written or elapsed >= 4.0):
+            if not sent_quit and (snapshot_written or elapsed >= 7.0):
+                if not snapshot_written:
+                    raise RuntimeError(
+                        "TUI did not render both the CPU panel and the sanitized hostile process name"
+                    )
                 os.write(master, b"q")
                 sent_quit = True
 
