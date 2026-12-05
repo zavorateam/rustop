@@ -131,23 +131,27 @@ fn collect_pool(pool: &str) -> Result<Vec<DatasetStats>, ()> {
 
 fn collect_all(pools: &[&str]) -> Result<Vec<u8>, ()> {
     let worker_count = thread::available_parallelism()
-        .map(usize::from)
+        .map(|count| count.get())
         .unwrap_or(1)
         .clamp(1, MAX_WORKERS);
     let mut output = String::with_capacity(4096);
 
     for chunk in pools.chunks(worker_count) {
-        let results = thread::scope(|scope| {
-            let handles = chunk
-                .iter()
-                .map(|pool| scope.spawn(move || collect_pool(pool)))
-                .collect::<Vec<_>>();
+        let results = if chunk.len() == 1 {
+            vec![collect_pool(chunk[0])?]
+        } else {
+            thread::scope(|scope| {
+                let handles = chunk
+                    .iter()
+                    .map(|pool| scope.spawn(move || collect_pool(pool)))
+                    .collect::<Vec<_>>();
 
-            handles
-                .into_iter()
-                .map(|handle| handle.join().map_err(|_| ())?)
-                .collect::<Result<Vec<_>, ()>>()
-        })?;
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().map_err(|_| ())?)
+                    .collect::<Result<Vec<_>, ()>>()
+            })?
+        };
 
         for datasets in results {
             for dataset in datasets {
