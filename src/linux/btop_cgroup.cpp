@@ -2,6 +2,7 @@
 
 #include "btop_cgroup.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <chrono>
@@ -269,6 +270,8 @@ namespace Cgroup {
 			std::lock_guard lock(stats_mutex);
 			current_stats = {};
 			previous_cpu_usage_usec.reset();
+			previous_nr_periods.reset();
+			previous_nr_throttled.reset();
 			previous_sample_time = {};
 			return;
 		}
