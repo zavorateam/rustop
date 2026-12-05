@@ -211,30 +211,58 @@ namespace Term {
 
 namespace Tools {
 
-	string replace_ascii_control(string str, const char replacement) {
-		if (str.empty())
-			return str;
-		const char* str_data = &str.data()[0];
-		size_t w_len = 1 + std::mbstowcs(nullptr, str_data, 0);
-		if (w_len <= 1)	{
-			std::ranges::for_each(str, [&replacement](char& c) { if (c < 0x20) c = replacement; });
-			return str;
-		}
-		vector<wchar_t> w_str(w_len);
-		std::mbstowcs(&w_str[0], str_data, w_len);
-		for (size_t i = 0; i < w_str.size() - 1; i++) {
-			if (widechar_wcwidth(w_str[i]) > 1)
+	string replace_terminal_control(string str, const char replacement) {
+		const char safe_replacement = (replacement >= 0x20 and replacement < 0x7f) ? replacement : ' ';
+		string sanitized;
+		sanitized.reserve(str.size());
+		for (size_t i = 0; i < str.size();) {
+			const auto first = static_cast<unsigned char>(str[i]);
+			if (first < 0x20 or first == 0x7f) {
+				sanitized.push_back(safe_replacement);
+				++i;
 				continue;
-			if (w_str[i] < 0x20)
-				w_str[i] = replacement;
-		}
-		size_t bytes = std::wcstombs(nullptr, w_str.data(), 0);
-		if (bytes == static_cast<size_t>(-1))
-			return str;
-		str.resize(bytes);
-		std::wcstombs(&str[0], &w_str[0], bytes);
+			}
+			if (first < 0x80) {
+				sanitized.push_back(str[i++]);
+				continue;
+			}
 
-		return str;
+			size_t length = 0;
+			if (first >= 0xc2 and first <= 0xdf) length = 2;
+			else if (first >= 0xe0 and first <= 0xef) length = 3;
+			else if (first >= 0xf0 and first <= 0xf4) length = 4;
+			if (length == 0 or i + length > str.size()) {
+				sanitized.push_back(safe_replacement);
+				++i;
+				continue;
+			}
+
+			const auto second = static_cast<unsigned char>(str[i + 1]);
+			bool valid = (second >= 0x80 and second <= 0xbf);
+			for (size_t j = 2; valid and j < length; ++j) {
+				const auto continuation = static_cast<unsigned char>(str[i + j]);
+				valid = continuation >= 0x80 and continuation <= 0xbf;
+			}
+			if (valid and length == 3) {
+				valid = not (first == 0xe0 and second < 0xa0)
+					and not (first == 0xed and second >= 0xa0);
+			} else if (valid and length == 4) {
+				valid = not (first == 0xf0 and second < 0x90)
+					and not (first == 0xf4 and second > 0x8f);
+			}
+			if (not valid) {
+				sanitized.push_back(safe_replacement);
+				++i;
+				continue;
+			}
+
+			if (length == 2 and first == 0xc2 and second <= 0x9f)
+				sanitized.push_back(safe_replacement);
+			else
+				sanitized.append(str, i, length);
+			i += length;
+		}
+		return sanitized;
 	}
 
 	size_t wide_ulen(const std::string_view str) {

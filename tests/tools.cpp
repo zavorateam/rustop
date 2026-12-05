@@ -25,6 +25,43 @@ TEST(tools, string_split) {
 	}
 }
 
+TEST(tools, replace_terminal_control) {
+	EXPECT_TRUE(Tools::replace_terminal_control("").empty());
+	EXPECT_EQ(Tools::replace_terminal_control("plain text"), "plain text");
+	for (int value = 0; value < 0x20; ++value)
+		EXPECT_EQ(Tools::replace_terminal_control(std::string(1, static_cast<char>(value))), " ") << value;
+	EXPECT_EQ(Tools::replace_terminal_control("line\nbreak\tand\resc"), "line break and esc");
+	EXPECT_EQ(Tools::replace_terminal_control("del\x7f" "char"), "del char");
+	EXPECT_EQ(Tools::replace_terminal_control("c1\xc2\x9b" "31m"), "c1 31m");
+	EXPECT_EQ(Tools::replace_terminal_control("c1\xc2\x80" "char"), "c1 char");
+	EXPECT_EQ(Tools::replace_terminal_control("\xc2\x9f"), " ");
+	EXPECT_EQ(Tools::replace_terminal_control("\x9b"), " ");
+	EXPECT_EQ(Tools::replace_terminal_control("\xc2\x80\xc2\x85\xc2\x9f"), "   ");
+	for (int value = 0x80; value <= 0x9f; ++value) {
+		EXPECT_EQ(Tools::replace_terminal_control(std::string(1, static_cast<char>(value))), " ") << value;
+		const std::string encoded = std::string{"\xc2"} + static_cast<char>(value);
+		EXPECT_EQ(Tools::replace_terminal_control(encoded), " ") << value;
+	}
+	EXPECT_EQ(Tools::replace_terminal_control("caf\xc3\xa9"), "caf\xc3\xa9");
+	EXPECT_EQ(Tools::replace_terminal_control("\xf0\x9f\x92\xa9"), "\xf0\x9f\x92\xa9");
+	EXPECT_EQ(Tools::replace_terminal_control("\xc2"), " ");
+	EXPECT_EQ(Tools::replace_terminal_control("\xe2\x82"), "  ");
+	EXPECT_EQ(Tools::replace_terminal_control("\xc2\x1b"), "  ");
+	EXPECT_EQ(Tools::replace_terminal_control("\xc0\xaf"), "  ");
+	EXPECT_EQ(Tools::replace_terminal_control("\xe0\x80\x80"), "   ");
+	EXPECT_EQ(Tools::replace_terminal_control("\xf0\x80\x80\x80"), "    ");
+	EXPECT_EQ(Tools::replace_terminal_control("\xf5\x80\x80\x80"), "    ");
+	EXPECT_EQ(Tools::replace_terminal_control("\xed\xa0\x80"), "   ");
+	EXPECT_EQ(Tools::replace_terminal_control("\xf4\x90\x80\x80"), "    ");
+	EXPECT_EQ(Tools::replace_terminal_control("\xe2\x28\xa1"), " ( ");
+	EXPECT_EQ(Tools::replace_terminal_control("\xf0\x90\x28\xbc"), "  ( ");
+	EXPECT_EQ(Tools::replace_terminal_control("\xe2" "A\x1b"), " A ");
+	EXPECT_EQ(Tools::replace_terminal_control("a\x1b", '_'), "a_");
+	EXPECT_EQ(Tools::replace_terminal_control("a\x1b", '\x1b'), "a ");
+	EXPECT_EQ(Tools::replace_terminal_control("a\x7f", '\n'), "a ");
+	EXPECT_EQ(Tools::replace_terminal_control("a\x7f", static_cast<char>(0x9b)), "a ");
+}
+
 struct HumanizerCase {
 	bool base10_sizes;
 	std::string base10_bitrate;
