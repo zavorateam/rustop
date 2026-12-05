@@ -173,6 +173,13 @@ else ifeq ($(PLATFORM_LC),$(filter $(PLATFORM_LC),freebsd midnightbsd))
  	ifeq ($(CXX_IS_CLANG),false)
 		override ADDFLAGS += -lstdc++ -Wl,rpath=/usr/local/lib/gcc$(CXX_VERSION_MAJOR)
 	endif
+	ifeq ($(PLATFORM_LC),freebsd)
+		override ADDFLAGS += -DRUSTOP_FREEBSD_ZFS
+		RUSTOP_ZFS_LIB := target/release/librustop_freebsd_zfs.a
+		RUSTOP_ZFS_SOURCES := Cargo.toml Cargo.lock crates/freebsd-zfs/Cargo.toml crates/freebsd-zfs/src/lib.rs
+		$(RUSTOP_ZFS_LIB): $(RUSTOP_ZFS_SOURCES)
+			cargo build --locked --release -p rustop-freebsd-zfs
+	endif
 	export MAKE = gmake
 else ifeq ($(PLATFORM_LC),macos)
 	PLATFORM_DIR := osx
@@ -398,7 +405,7 @@ setuid:
 setcap:
 	@$(call white,File: $(DESTDIR)$(PREFIX)/bin/btop)
 	@$(call green,Setting capabilities,...)
-	@setcap "cap_perfmon=+ep cap_dac_read_search=+ep" $(DESTDIR)$(PREFIX)/bin/btop
+	@setcap "cap_perfmon=+ep" $(DESTDIR)$(PREFIX)/bin/btop
 
 # With 'rm -v' user will see what files (if any) got removed
 uninstall:
@@ -451,7 +458,7 @@ endif
 
 #? Link
 .ONESHELL:
-btop: $(OBJECTS) | rocm_smi directories
+btop: $(OBJECTS) $(RUSTOP_ZFS_LIB) | rocm_smi directories
 	@sleep 0.2 2>/dev/null || true
 	@TSTAMP=$$(date +%s 2>/dev/null || echo "0")
 	@$(QUIET) || $(call green,Linking and optimizing binary,...,\n)
