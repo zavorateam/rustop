@@ -183,9 +183,9 @@ fn collect_all(pools: &[&str]) -> Result<Vec<u8>, ()> {
                 if output.len().saturating_add(row_len) > MAX_FFI_OUTPUT {
                     return Err(());
                 }
-                write!(
+                writeln!(
                     &mut output,
-                    "{}\t{}\t{}\n",
+                    "{}\t{}\t{}",
                     dataset.name, dataset.read, dataset.written
                 )
                 .map_err(|_| ())?;
@@ -198,6 +198,90 @@ fn collect_all(pools: &[&str]) -> Result<Vec<u8>, ()> {
     }
 
     Ok(output.into_bytes())
+}
+
+#[derive(Clone, Copy)]
+enum TerminalState {
+    Ground,
+    Escape,
+    Csi,
+    StringSequence,
+    StringEscape,
+}
+
+fn is_bidi_control(character: char) -> bool {
+    matches!(
+        character as u32,
+        0x061C | 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x206F
+    )
+}
+
+fn sanitize_terminal_text(input: &[u8], replacement: u8) -> Vec<u8> {
+    let decoded = String::from_utf8_lossy(input);
+    let replacement = if (0x20..=0x7E).contains(&replacement) {
+        char::from(replacement)
+    } else {
+        ' '
+    };
+    let mut output = String::with_capacity(decoded.len());
+    let mut state = TerminalState::Ground;
+
+    for character in decoded.chars() {
+        state = match state {
+            TerminalState::Ground => match character {
+                '\u{001B}' => TerminalState::Escape,
+                '\u{009B}' => TerminalState::Csi,
+                '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                    TerminalState::StringSequence
+                }
+                '\u{009C}' => TerminalState::Ground,
+                value if is_bidi_control(value) => TerminalState::Ground,
+                value if value.is_control() => {
+                    output.push(replacement);
+                    TerminalState::Ground
+                }
+                value => {
+                    output.push(value);
+                    TerminalState::Ground
+                }
+            },
+            TerminalState::Escape => match character {
+                '[' => TerminalState::Csi,
+                ']' | 'P' | 'X' | '^' | '_' => TerminalState::StringSequence,
+                '\u{001B}' => TerminalState::Escape,
+                _ => TerminalState::Ground,
+            },
+            TerminalState::Csi => {
+                if ('\u{0040}'..='\u{007E}').contains(&character) {
+                    TerminalState::Ground
+                } else if character == '\u{001B}' {
+                    TerminalState::Escape
+                } else {
+                    TerminalState::Csi
+                }
+            }
+            TerminalState::StringSequence => {
+                if character == '\u{0007}' || character == '\u{009C}' {
+                    TerminalState::Ground
+                } else if character == '\u{001B}' {
+                    TerminalState::StringEscape
+                } else {
+                    TerminalState::StringSequence
+                }
+            }
+            TerminalState::StringEscape => {
+                if character == '\\' {
+                    TerminalState::Ground
+                } else if character == '\u{001B}' {
+                    TerminalState::StringEscape
+                } else {
+                    TerminalState::StringSequence
+                }
+            }
+        };
+    }
+
+    output.into_bytes()
 }
 
 #[derive(Clone, Copy)]
@@ -394,7 +478,9 @@ pub unsafe extern "C" fn rustop_freebsd_zfs_collect(
 
 #[cfg(test)]
 mod tests {
-    use super::{DatasetStats, encode_pool_name, parse_dataset_stats, valid_pool_name};
+    use super::{
+        DatasetStats, encode_pool_name, parse_dataset_stats, sanitize_terminal_text, valid_pool_name,
+    };
 
     #[test]
     fn removes_terminal_control_sequences_and_bidi_controls() {
