@@ -180,7 +180,6 @@ RUSTOP_ZFS_SOURCES := Cargo.toml Cargo.lock crates/freebsd-zfs/Cargo.toml crates
 $(RUSTOP_ZFS_LIB): $(RUSTOP_ZFS_SOURCES)
 	cargo build --locked --release -p rustop-freebsd-zfs
 endif
-	export MAKE = gmake
 else ifeq ($(PLATFORM_LC),macos)
 	PLATFORM_DIR := osx
 	THREADS	:= $(shell sysctl -n hw.ncpu || echo 1)
@@ -193,13 +192,11 @@ else ifeq ($(PLATFORM_LC),openbsd)
 	PLATFORM_DIR := openbsd
 	THREADS	:= $(shell sysctl -n hw.ncpu || echo 1)
 	override ADDFLAGS += -lkvm -static-libstdc++
-	export MAKE = gmake
 	SU_GROUP := wheel
 else ifeq ($(PLATFORM_LC),netbsd)
 	PLATFORM_DIR := netbsd
 	THREADS	:= $(shell sysctl -n hw.ncpu || echo 1)
 	override ADDFLAGS += -lkvm -lprop
-	export MAKE = gmake
 	SU_GROUP := wheel
 else
 $(error $(call red_i,ERROR: $(WHITE)Unsupported platform ($(PLATFORM))))

@@ -58,7 +58,7 @@ add_library(libbtop OBJECT
   src/btop_tools.cpp
 )
 
-target_link_libraries(btop libbtop)
+target_link_libraries(btop PRIVATE libbtop)
 
 if(BTOP_LTO)
   check_ipo_supported()

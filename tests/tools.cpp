@@ -174,3 +174,21 @@ INSTANTIATE_TEST_SUITE_P(
 		FloatingHumanizerTest,
 		testing::ValuesIn(humanizer_rounding_cases)
 );
+
+
+TEST(tools, terminal_control_sequences_are_removed) {
+	EXPECT_EQ(Tools::replace_ascii_control("plain\x1B[31mred\x1B[0m!"), "plainred!");
+	EXPECT_EQ(Tools::replace_ascii_control("left\x1B]52;c;clipboard\a" "right"), "leftright");
+	EXPECT_EQ(Tools::replace_ascii_control("left\x1BP1;2|private-data\x1B\\" "right"), "leftright");
+	EXPECT_EQ(Tools::replace_ascii_control("left\xC2\x9B" "2Jhidden" "right"), "leftright");
+	EXPECT_EQ(Tools::replace_ascii_control("left\xC2\x9D" "52;c;clipboard\xC2\x9C" "right"), "leftright");
+	EXPECT_EQ(Tools::replace_ascii_control("safe\xE2\x80\xAE" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_ascii_control("safe\ntext"), "safe text");
+
+	std::string invalid_utf8 = "before";
+	invalid_utf8.push_back(static_cast<char>(0xFF));
+	invalid_utf8 += "after";
+	EXPECT_EQ(Tools::replace_ascii_control(invalid_utf8), "before after");
+
+	EXPECT_EQ(Tools::replace_ascii_control("safe\x1B[31m", '\n'), "safe");
+}

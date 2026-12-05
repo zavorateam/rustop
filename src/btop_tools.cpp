@@ -227,40 +227,155 @@ namespace Tools {
 	string replace_ascii_control(string str, const char replacement) {
 		if (str.empty())
 			return str;
-#ifdef RUSTOP_FREEBSD_ZFS
-		if (str.size() > 64 * 1024 || str.size() > (std::numeric_limits<size_t>::max() - 4) / 3)
-			return {};
-		vector<unsigned char> sanitized(str.size() * 3 + 4);
-		const auto result = rustop_terminal_sanitize(
-			reinterpret_cast<const unsigned char*>(str.data()), str.size(),
-			static_cast<unsigned char>(replacement), sanitized.data(), sanitized.size()
-		);
-		if (result < 0 || static_cast<size_t>(result) > sanitized.size())
-			return {};
-		return string(reinterpret_cast<const char*>(sanitized.data()), static_cast<size_t>(result));
-#else
-		const char* str_data = &str.data()[0];
-		size_t w_len = 1 + std::mbstowcs(nullptr, str_data, 0);
-		if (w_len <= 1)	{
-			std::ranges::for_each(str, [&replacement](char& c) { if (c < 0x20) c = replacement; });
-			return str;
-		}
-		vector<wchar_t> w_str(w_len);
-		std::mbstowcs(&w_str[0], str_data, w_len);
-		for (size_t i = 0; i < w_str.size() - 1; i++) {
-			if (widechar_wcwidth(w_str[i]) > 1)
-				continue;
-			if (w_str[i] < 0x20)
-				w_str[i] = replacement;
-		}
-		size_t bytes = std::wcstombs(nullptr, w_str.data(), 0);
-		if (bytes == static_cast<size_t>(-1))
-			return str;
-		str.resize(bytes);
-		std::wcstombs(&str[0], &w_str[0], bytes);
 
-		return str;
-#endif
+		struct Decoded {
+			std::uint32_t codepoint;
+			std::size_t length;
+			bool valid;
+		};
+
+		const auto decode = [&str](const std::size_t offset) -> Decoded {
+			const auto first = static_cast<unsigned char>(str[offset]);
+			if (first < 0x80)
+				return {first, 1, true};
+
+			std::size_t length = 0;
+			std::uint32_t codepoint = 0;
+			if (first >= 0xC2 && first <= 0xDF) {
+				length = 2;
+				codepoint = first & 0x1F;
+			}
+			else if (first >= 0xE0 && first <= 0xEF) {
+				length = 3;
+				codepoint = first & 0x0F;
+			}
+			else if (first >= 0xF0 && first <= 0xF4) {
+				length = 4;
+				codepoint = first & 0x07;
+			}
+			else {
+				return {0xFFFD, 1, false};
+			}
+
+			if (offset + length > str.size())
+				return {0xFFFD, 1, false};
+
+			const auto second = static_cast<unsigned char>(str[offset + 1]);
+			if ((first == 0xE0 && second < 0xA0)
+				|| (first == 0xED && second >= 0xA0)
+				|| (first == 0xF0 && second < 0x90)
+				|| (first == 0xF4 && second > 0x8F))
+				return {0xFFFD, 1, false};
+
+			for (std::size_t i = 1; i < length; ++i) {
+				const auto next = static_cast<unsigned char>(str[offset + i]);
+				if ((next & 0xC0) != 0x80)
+					return {0xFFFD, 1, false};
+				codepoint = (codepoint << 6) | (next & 0x3F);
+			}
+
+			return {codepoint, length, true};
+		};
+
+		const auto is_bidi_control = [](const std::uint32_t codepoint) {
+			return codepoint == 0x061C || codepoint == 0x200E || codepoint == 0x200F
+				|| (codepoint >= 0x202A && codepoint <= 0x202E)
+				|| (codepoint >= 0x2066 && codepoint <= 0x206F);
+		};
+
+		enum class TerminalSequence : std::uint8_t {
+			text,
+			escape,
+			csi,
+			string,
+			string_escape,
+		};
+
+		const char safe_replacement =
+			(static_cast<unsigned char>(replacement) >= 0x20
+				&& static_cast<unsigned char>(replacement) < 0x7F)
+			? replacement : ' ';
+
+		string sanitized;
+		sanitized.reserve(str.size());
+		auto state = TerminalSequence::text;
+
+		for (std::size_t offset = 0; offset < str.size();) {
+			const auto decoded = decode(offset);
+			const auto codepoint = decoded.codepoint;
+			const auto length = decoded.length;
+			offset += length;
+
+			switch (state) {
+			case TerminalSequence::text:
+				if (codepoint == 0x001B) {
+					state = TerminalSequence::escape;
+				}
+				else if (codepoint == 0x009B) {
+					state = TerminalSequence::csi;
+				}
+				else if (codepoint == 0x0090 || codepoint == 0x0098
+					|| codepoint == 0x009D || codepoint == 0x009E || codepoint == 0x009F) {
+					state = TerminalSequence::string;
+				}
+				else if (codepoint == 0x009C || is_bidi_control(codepoint)) {
+					// Drop stray string terminators and bidirectional formatting controls.
+				}
+				else if (!decoded.valid || codepoint < 0x20 || codepoint == 0x7F
+					|| (codepoint >= 0x80 && codepoint <= 0x9F)) {
+					sanitized.push_back(safe_replacement);
+				}
+				else {
+					sanitized.append(str.data() + offset - length, length);
+				}
+				break;
+
+			case TerminalSequence::escape:
+				if (codepoint == '[') {
+					state = TerminalSequence::csi;
+				}
+				else if (codepoint == ']' || codepoint == 'P' || codepoint == 'X'
+					|| codepoint == '^' || codepoint == '_') {
+					state = TerminalSequence::string;
+				}
+				else if (codepoint == 0x001B || (codepoint >= 0x20 && codepoint <= 0x2F)) {
+					state = TerminalSequence::escape;
+				}
+				else {
+					state = TerminalSequence::text;
+				}
+				break;
+
+			case TerminalSequence::csi:
+				if (codepoint >= 0x40 && codepoint <= 0x7E) {
+					state = TerminalSequence::text;
+				}
+				else if (codepoint == 0x001B) {
+					state = TerminalSequence::escape;
+				}
+				break;
+
+			case TerminalSequence::string:
+				if (codepoint == 0x0007 || codepoint == 0x009C) {
+					state = TerminalSequence::text;
+				}
+				else if (codepoint == 0x001B) {
+					state = TerminalSequence::string_escape;
+				}
+				break;
+
+			case TerminalSequence::string_escape:
+				if (codepoint == '\\') {
+					state = TerminalSequence::text;
+				}
+				else if (codepoint != 0x001B) {
+					state = TerminalSequence::string;
+				}
+				break;
+			}
+		}
+
+		return sanitized;
 	}
 
 	size_t wide_ulen(const std::string_view str) {
