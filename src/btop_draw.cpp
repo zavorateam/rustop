@@ -2130,8 +2130,13 @@ namespace Proc {
 					width_left -= (ulen(san_name) + 1);
 				}
 				if (width_left > 7) {
-					const string short_cmd = width_left > 40 ? rtrim(san_cmd) : replace_ascii_control(p.short_cmd);
-					const string_view cmd = short_cmd;
+					string short_cmd;
+					string_view cmd;
+					if (width_left > 40) cmd = rtrim(san_cmd);
+					else {
+						short_cmd = replace_ascii_control(p.short_cmd);
+						cmd = string_view{short_cmd};
+					}
 					if (not cmd.empty() and cmd != san_name) {
 						out += g_color + '(' + uresize(string{cmd}, width_left - 3, p_wide_cmd[p.pid]) + ") ";
 						width_left -= (ulen(string{cmd}, true) + 3);
