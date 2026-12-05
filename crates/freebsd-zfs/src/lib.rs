@@ -1,0 +1,271 @@
+//! Shell-free FreeBSD ZFS telemetry used by the legacy btop UI.
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(unused_must_use)]
+
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::thread;
+
+const MAX_COMMAND_OUTPUT: usize = 256 * 1024;
+const MAX_POOL_INPUT: usize = 16 * 1024;
+const MAX_FFI_OUTPUT: usize = 1024 * 1024;
+const MAX_WORKERS: usize = 8;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DatasetStats {
+    name: String,
+    read: u64,
+    written: u64,
+}
+
+fn valid_pool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'%'))
+}
+
+fn encode_pool_name(name: &str) -> Option<String> {
+    if !valid_pool_name(name) {
+        return None;
+    }
+    Some(name.replace('.', "%25"))
+}
+
+fn run_bounded(program: &str, args: &[&str]) -> Result<Vec<u8>, ()> {
+    let mut child = Command::new(program)
+        .args(args)
+        .env_clear()
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| ())?;
+
+    let mut stdout = child.stdout.take().ok_or(())?;
+    let mut output = Vec::with_capacity(4096);
+    let read_result = (&mut stdout)
+        .take((MAX_COMMAND_OUTPUT + 1) as u64)
+        .read_to_end(&mut output);
+    drop(stdout);
+
+    if read_result.is_err() || output.len() > MAX_COMMAND_OUTPUT {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(());
+    }
+
+    let status = child.wait().map_err(|_| ())?;
+    if !status.success() {
+        return Err(());
+    }
+    Ok(output)
+}
+
+fn list_pools() -> Result<Vec<u8>, ()> {
+    let output = run_bounded("/sbin/zpool", &["list", "-H", "-o", "name"])?;
+    let names = std::str::from_utf8(&output).map_err(|_| ())?;
+    let mut encoded = String::with_capacity(names.len());
+
+    for name in names.lines().map(str::trim).filter(|name| !name.is_empty()) {
+        let name = encode_pool_name(name).ok_or(())?;
+        if encoded.len().saturating_add(name.len() + 1) > MAX_FFI_OUTPUT {
+            return Err(());
+        }
+        encoded.push_str(&name);
+        encoded.push('\n');
+    }
+
+    Ok(encoded.into_bytes())
+}
+
+fn valid_dataset_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.bytes().any(|byte| byte.is_ascii_control() || matches!(byte, b'\t' | b'\n' | b'\r'))
+}
+
+fn parse_dataset_stats(output: &str) -> Result<Vec<DatasetStats>, ()> {
+    let mut datasets = Vec::new();
+    let mut current = DatasetStats::default();
+
+    for line in output.lines() {
+        let Some((_, fields)) = line.split_once(": ") else {
+            continue;
+        };
+        let Some((key, value)) = fields.split_once(": ") else {
+            continue;
+        };
+        let value = value.trim();
+
+        match key.trim() {
+            "nread" => current.read = value.parse().map_err(|_| ())?,
+            "nwritten" => current.written = value.parse().map_err(|_| ())?,
+            "dataset_name" => {
+                if !valid_dataset_name(value) {
+                    return Err(());
+                }
+                current.name.clear();
+                current.name.push_str(value);
+                if current.name.contains('\t') {
+                    return Err(());
+                }
+                datasets.push(std::mem::take(&mut current));
+            }
+            _ => {}
+        }
+    }
+
+    Ok(datasets)
+}
+
+fn collect_pool(pool: &str) -> Result<Vec<DatasetStats>, ()> {
+    if !valid_pool_name(pool) {
+        return Err(());
+    }
+    let mib = format!("kstat.zfs.{pool}.dataset");
+    let output = run_bounded("/sbin/sysctl", &[&mib])?;
+    let output = String::from_utf8(output).map_err(|_| ())?;
+    parse_dataset_stats(&output)
+}
+
+fn collect_all(pools: &[&str]) -> Result<Vec<u8>, ()> {
+    let worker_count = thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .clamp(1, MAX_WORKERS);
+    let mut output = String::with_capacity(4096);
+
+    for chunk in pools.chunks(worker_count) {
+        let results = thread::scope(|scope| {
+            let handles = chunk
+                .iter()
+                .map(|pool| scope.spawn(move || collect_pool(pool)))
+                .collect::<Vec<_>>();
+
+            handles
+                .into_iter()
+                .map(|handle| handle.join().map_err(|_| ())?)
+                .collect::<Result<Vec<_>, ()>>()
+        })?;
+
+        for datasets in results {
+            for dataset in datasets {
+                let row = format!("{}\t{}\t{}\n", dataset.name, dataset.read, dataset.written);
+                if output.len().saturating_add(row.len()) > MAX_FFI_OUTPUT {
+                    return Err(());
+                }
+                output.push_str(&row);
+            }
+        }
+    }
+
+    Ok(output.into_bytes())
+}
+
+fn copy_to_ffi_buffer(destination: *mut u8, capacity: usize, data: &[u8]) -> isize {
+    if data.len() > capacity || (!data.is_empty() && destination.is_null()) {
+        return -2;
+    }
+    if !data.is_empty() {
+        // The caller supplies a writable buffer of at least `capacity` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.as_ptr(), destination, data.len());
+        }
+    }
+    isize::try_from(data.len()).unwrap_or(-2)
+}
+
+/// Lists validated, percent-encoded ZFS pool names as newline-separated UTF-8.
+///
+/// Returns the byte count, -1 on collection failure, or -2 when the output
+/// buffer is invalid or too small.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustop_freebsd_zfs_list_pools(
+    destination: *mut u8,
+    capacity: usize,
+) -> isize {
+    std::panic::catch_unwind(|| match list_pools() {
+        Ok(data) => copy_to_ffi_buffer(destination, capacity, &data),
+        Err(()) => -1,
+    })
+    .unwrap_or(-1)
+}
+
+/// Collects ZFS dataset counters for newline-separated pool names.
+///
+/// Output rows are UTF-8 TSV: dataset name, bytes read, bytes written.
+/// Returns the byte count, -1 on collection failure, or -2 for invalid or
+/// oversized input/output buffers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustop_freebsd_zfs_collect(
+    pools: *const u8,
+    pools_len: usize,
+    destination: *mut u8,
+    capacity: usize,
+) -> isize {
+    std::panic::catch_unwind(|| {
+        if pools_len > MAX_POOL_INPUT || (pools_len > 0 && pools.is_null()) {
+            return -2;
+        }
+        let pool_bytes: &[u8] = if pools_len == 0 {
+            &[]
+        } else {
+            // The caller supplies a readable buffer of at least `pools_len` bytes.
+            unsafe { std::slice::from_raw_parts(pools, pools_len) }
+        };
+        let pool_text = match std::str::from_utf8(pool_bytes) {
+            Ok(text) => text,
+            Err(_) => return -2,
+        };
+        let pool_names = pool_text
+            .lines()
+            .filter(|pool| !pool.is_empty())
+            .collect::<Vec<_>>();
+
+        match collect_all(&pool_names) {
+            Ok(data) => copy_to_ffi_buffer(destination, capacity, &data),
+            Err(()) => -1,
+        }
+    })
+    .unwrap_or(-1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{encode_pool_name, parse_dataset_stats, valid_pool_name, DatasetStats};
+
+    #[test]
+    fn encodes_pool_separator_without_accepting_shell_syntax() {
+        assert_eq!(encode_pool_name("tank.archive"), Some("tank%25archive".to_owned()));
+        assert!(encode_pool_name("tank;id").is_none());
+        assert!(encode_pool_name("tank/child").is_none());
+        assert!(!valid_pool_name(""));
+    }
+
+    #[test]
+    fn parses_multiple_dataset_records() {
+        let input = concat!(
+            "kstat.zfs.tank.dataset: nread: 123\n",
+            "kstat.zfs.tank.dataset: nwritten: 456\n",
+            "kstat.zfs.tank.dataset: dataset_name: tank/home\n",
+            "kstat.zfs.tank.dataset: nread: 7\n",
+            "kstat.zfs.tank.dataset: nwritten: 9\n",
+            "kstat.zfs.tank.dataset: dataset_name: tank/var\n",
+        );
+
+        assert_eq!(
+            parse_dataset_stats(input).unwrap(),
+            vec![
+                DatasetStats { name: "tank/home".to_owned(), read: 123, written: 456 },
+                DatasetStats { name: "tank/var".to_owned(), read: 7, written: 9 },
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_non_numeric_counters_and_tab_in_dataset_name() {
+        assert!(parse_dataset_stats("kstat: nread: not-a-number\n").is_err());
+        assert!(parse_dataset_stats("kstat: dataset_name: tank\towned\n").is_err());
+    }
+}
