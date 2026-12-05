@@ -57,6 +57,7 @@ tab-size = 4
 #include <numeric>
 #include <ranges>
 #include <string>
+#include <string_view>
 #include <memory>
 #include <utility>
 #include <unordered_set>
@@ -572,7 +573,7 @@ namespace Mem {
 			}
 
 			constexpr size_t output_capacity = 1024 * 1024;
-			vector<unsigned char> output(output_capacity);
+			static vector<unsigned char> output(output_capacity);
 			const auto result = rustop_freebsd_zfs_collect(
 				reinterpret_cast<const unsigned char*>(pool_names.data()), pool_names.size(),
 				output.data(), output.size()
@@ -580,7 +581,7 @@ namespace Mem {
 			if (result < 0 || static_cast<size_t>(result) > output.size()) {
 				Logger::warning("Could not collect ZFS dataset statistics through the Rust backend");
 			} else {
-				const string rows(reinterpret_cast<const char*>(output.data()), static_cast<size_t>(result));
+				const std::string_view rows(reinterpret_cast<const char*>(output.data()), static_cast<size_t>(result));
 				size_t offset = 0;
 				while (offset < rows.size()) {
 					const auto line_end = rows.find('\n', offset);
@@ -596,7 +597,7 @@ namespace Mem {
 						const auto written_result = std::from_chars(written_text.data(), written_text.data() + written_text.size(), nwritten);
 						if (read_result.ec == std::errc{} && read_result.ptr == read_text.data() + read_text.size()
 							&& written_result.ec == std::errc{} && written_result.ptr == written_text.data() + written_text.size()) {
-							const auto dataset_name = line.substr(0, name_end);
+							const string dataset_name(line.substr(0, name_end));
 							if (mapping.contains(dataset_name)) {
 								const string& mountpoint = mapping.at(dataset_name);
 								if (disks.contains(mountpoint)) {
