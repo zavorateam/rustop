@@ -82,7 +82,7 @@ fn list_pools() -> Result<Vec<u8>, ()> {
 
 fn valid_dataset_name(name: &str) -> bool {
     !name.is_empty()
-        && !name.bytes().any(|byte| byte.is_ascii_control() || matches!(byte, b'\t' | b'\n' | b'\r'))
+        && !name.bytes().any(|byte| byte.is_ascii_control())
 }
 
 fn parse_dataset_stats(output: &str) -> Result<Vec<DatasetStats>, ()> {
@@ -107,9 +107,6 @@ fn parse_dataset_stats(output: &str) -> Result<Vec<DatasetStats>, ()> {
                 }
                 current.name.clear();
                 current.name.push_str(value);
-                if current.name.contains('\t') {
-                    return Err(());
-                }
                 datasets.push(std::mem::take(&mut current));
             }
             _ => {}
@@ -237,11 +234,14 @@ pub unsafe extern "C" fn rustop_freebsd_zfs_collect(
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_pool_name, parse_dataset_stats, valid_pool_name, DatasetStats};
+    use super::{DatasetStats, encode_pool_name, parse_dataset_stats, valid_pool_name};
 
     #[test]
     fn encodes_pool_separator_without_accepting_shell_syntax() {
-        assert_eq!(encode_pool_name("tank.archive"), Some("tank%25archive".to_owned()));
+        assert_eq!(
+            encode_pool_name("tank.archive"),
+            Some("tank%25archive".to_owned())
+        );
         assert!(encode_pool_name("tank;id").is_none());
         assert!(encode_pool_name("tank/child").is_none());
         assert!(!valid_pool_name(""));
@@ -261,8 +261,16 @@ mod tests {
         assert_eq!(
             parse_dataset_stats(input).unwrap(),
             vec![
-                DatasetStats { name: "tank/home".to_owned(), read: 123, written: 456 },
-                DatasetStats { name: "tank/var".to_owned(), read: 7, written: 9 },
+                DatasetStats {
+                    name: "tank/home".to_owned(),
+                    read: 123,
+                    written: 456,
+                },
+                DatasetStats {
+                    name: "tank/var".to_owned(),
+                    read: 7,
+                    written: 9,
+                },
             ]
         );
     }
