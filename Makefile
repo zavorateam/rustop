@@ -173,13 +173,13 @@ else ifeq ($(PLATFORM_LC),$(filter $(PLATFORM_LC),freebsd midnightbsd))
  	ifeq ($(CXX_IS_CLANG),false)
 		override ADDFLAGS += -lstdc++ -Wl,rpath=/usr/local/lib/gcc$(CXX_VERSION_MAJOR)
 	endif
-	ifeq ($(PLATFORM_LC),freebsd)
-		override CXXFLAGS += -DRUSTOP_FREEBSD_ZFS
-		RUSTOP_ZFS_LIB := target/release/librustop_freebsd_zfs.a
-		RUSTOP_ZFS_SOURCES := Cargo.toml Cargo.lock crates/freebsd-zfs/Cargo.toml crates/freebsd-zfs/src/lib.rs
-		$(RUSTOP_ZFS_LIB): $(RUSTOP_ZFS_SOURCES)
-			cargo build --locked --release -p rustop-freebsd-zfs
-	endif
+ifeq ($(PLATFORM_LC),freebsd)
+override CXXFLAGS += -DRUSTOP_FREEBSD_ZFS
+RUSTOP_ZFS_LIB := target/release/librustop_freebsd_zfs.a
+RUSTOP_ZFS_SOURCES := Cargo.toml Cargo.lock crates/freebsd-zfs/Cargo.toml crates/freebsd-zfs/src/lib.rs
+$(RUSTOP_ZFS_LIB): $(RUSTOP_ZFS_SOURCES)
+	cargo build --locked --release -p rustop-freebsd-zfs
+endif
 	export MAKE = gmake
 else ifeq ($(PLATFORM_LC),macos)
 	PLATFORM_DIR := osx
