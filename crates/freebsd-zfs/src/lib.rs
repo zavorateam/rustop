@@ -2,6 +2,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(unused_must_use)]
 
+use std::fmt::Write as _;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::thread;
@@ -43,7 +44,11 @@ fn run_bounded(program: &str, args: &[&str]) -> Result<Vec<u8>, ()> {
         .spawn()
         .map_err(|_| ())?;
 
-    let mut stdout = child.stdout.take().ok_or(())?;
+    let Some(mut stdout) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(());
+    };
     let mut output = Vec::with_capacity(4096);
     let read_result = (&mut stdout)
         .take((MAX_COMMAND_OUTPUT + 1) as u64)
@@ -125,16 +130,26 @@ fn collect_pool(pool: &str) -> Result<Vec<DatasetStats>, ()> {
     parse_dataset_stats(&output)
 }
 
+fn decimal_len(mut value: u64) -> usize {
+    let mut digits = 1;
+    while value >= 10 {
+        value /= 10;
+        digits += 1;
+    }
+    digits
+}
+
 fn collect_all(pools: &[&str]) -> Result<Vec<u8>, ()> {
     let worker_count = thread::available_parallelism()
         .map(|count| count.get())
         .unwrap_or(1)
         .clamp(1, MAX_WORKERS);
     let mut output = String::with_capacity(4096);
+    let mut successful_pools = 0;
 
     for chunk in pools.chunks(worker_count) {
         let results = if chunk.len() == 1 {
-            vec![collect_pool(chunk[0])?]
+            vec![collect_pool(chunk[0])]
         } else {
             thread::scope(|scope| {
                 let handles = chunk
@@ -144,20 +159,41 @@ fn collect_all(pools: &[&str]) -> Result<Vec<u8>, ()> {
 
                 handles
                     .into_iter()
-                    .map(|handle| handle.join().map_err(|_| ())?)
-                    .collect::<Result<Vec<_>, ()>>()
-            })?
+                    .map(|handle| handle.join().unwrap_or(Err(())))
+                    .collect::<Vec<_>>()
+            })
         };
 
-        for datasets in results {
+        for result in results {
+            let Ok(datasets) = result else {
+                continue;
+            };
+            successful_pools += 1;
+
             for dataset in datasets {
-                let row = format!("{}\t{}\t{}\n", dataset.name, dataset.read, dataset.written);
-                if output.len().saturating_add(row.len()) > MAX_FFI_OUTPUT {
+                let row_len = dataset
+                    .name
+                    .len()
+                    .saturating_add(1)
+                    .saturating_add(decimal_len(dataset.read))
+                    .saturating_add(1)
+                    .saturating_add(decimal_len(dataset.written))
+                    .saturating_add(1);
+                if output.len().saturating_add(row_len) > MAX_FFI_OUTPUT {
                     return Err(());
                 }
-                output.push_str(&row);
+                write!(
+                    &mut output,
+                    "{}\t{}\t{}\n",
+                    dataset.name, dataset.read, dataset.written
+                )
+                .map_err(|_| ())?;
             }
         }
+    }
+
+    if !pools.is_empty() && successful_pools == 0 {
+        return Err(());
     }
 
     Ok(output.into_bytes())
