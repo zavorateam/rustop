@@ -51,6 +51,7 @@ tab-size = 4
 #include <unistd.h>
 #include <devstat.h>
 
+#include <cstddef>
 #include <stdexcept>
 #include <cmath>
 #include <fstream>
