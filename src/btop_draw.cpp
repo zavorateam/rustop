@@ -351,7 +351,7 @@ namespace Draw {
 			return false;
 		else {
 			c_time = n_time;
-			const auto new_clock = Tools::strf_time(clock_format);
+			const auto new_clock = replace_ascii_control(Tools::strf_time(clock_format));
 			if (not force and new_clock == clock_str) return false;
 			clock_str = new_clock;
 		}
@@ -2371,7 +2371,7 @@ namespace Draw {
 
 			box = createBox(x, y, width, height, Theme::c("cpu_box"), true, (cpu_bottom ? "" : "cpu"), (cpu_bottom ? "cpu" : ""), 1);
 
-			auto& custom = Config::getS("custom_cpu_name");
+			const auto custom = replace_ascii_control(Config::getS("custom_cpu_name"));
 			static const bool hasCpuHz = not Cpu::get_cpuHz().empty();
 		#ifdef __linux__
 			static const bool freq_range = Config::getS("freq_mode") == "range";
@@ -2379,7 +2379,7 @@ namespace Draw {
 			static const bool freq_range = false;
 		#endif
 			const string cpu_title = uresize(
-					(custom.empty() ? Cpu::cpuName : custom),
+					replace_ascii_control(custom.empty() ? Cpu::cpuName : custom),
 					b_width - (Config::getB("show_cpu_freq") and hasCpuHz ? (freq_range ? 24 : 14) : 5)
 			);
 			box += createBox(b_x, b_y, b_width, b_height, "", false, cpu_title);
@@ -2427,8 +2427,8 @@ namespace Draw {
 				b_x_vec[i] = x_vec[i] + width - b_width - 1;
 				b_y_vec[i] = y_vec[i] + ceil((double)(height - 2 - b_height_vec[i]) / 2) + 1;
 
-				string name = Config::getS(std::string("custom_gpu_name") + (char)(shown_panels[i]+'0'));
-				if (name.empty()) name = gpu_names[shown_panels[i]];
+				string name = replace_ascii_control(Config::getS(std::string("custom_gpu_name") + (char)(shown_panels[i]+'0')));
+				if (name.empty()) name = replace_ascii_control(gpu_names[shown_panels[i]]);
 
 				box[i] += createBox(b_x_vec[i], b_y_vec[i], b_width, b_height_vec[i], "", false, name.substr(0, b_width-5));
 				b_height_vec[i] = height - 2;
