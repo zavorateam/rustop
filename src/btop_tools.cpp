@@ -17,6 +17,9 @@ tab-size = 4
 */
 
 #include <cmath>
+#include <cstddef>
+#include <limits>
+#include <vector>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -48,6 +51,16 @@ using std::to_string;
 using namespace std::literals; // to use operator""s
 
 namespace fs = std::filesystem;
+
+#ifdef RUSTOP_FREEBSD_ZFS
+extern "C" std::ptrdiff_t rustop_terminal_sanitize(
+    const unsigned char* input,
+    size_t input_len,
+    unsigned char replacement,
+    unsigned char* destination,
+    size_t capacity
+) noexcept;
+#endif
 
 //? ------------------------------------------------- NAMESPACES ------------------------------------------------------
 
@@ -214,6 +227,18 @@ namespace Tools {
 	string replace_ascii_control(string str, const char replacement) {
 		if (str.empty())
 			return str;
+#ifdef RUSTOP_FREEBSD_ZFS
+		if (str.size() > 64 * 1024 || str.size() > (std::numeric_limits<size_t>::max() - 4) / 3)
+			return {};
+		vector<unsigned char> sanitized(str.size() * 3 + 4);
+		const auto result = rustop_terminal_sanitize(
+			reinterpret_cast<const unsigned char*>(str.data()), str.size(),
+			static_cast<unsigned char>(replacement), sanitized.data(), sanitized.size()
+		);
+		if (result < 0 || static_cast<size_t>(result) > sanitized.size())
+			return {};
+		return string(reinterpret_cast<const char*>(sanitized.data()), static_cast<size_t>(result));
+#else
 		const char* str_data = &str.data()[0];
 		size_t w_len = 1 + std::mbstowcs(nullptr, str_data, 0);
 		if (w_len <= 1)	{
@@ -235,6 +260,7 @@ namespace Tools {
 		std::wcstombs(&str[0], &w_str[0], bytes);
 
 		return str;
+#endif
 	}
 
 	size_t wide_ulen(const std::string_view str) {
