@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <array>
+#include <cerrno>
+#include <chrono>
+#include <fcntl.h>
 #include <iostream>
+#include <unistd.h>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -257,3 +261,50 @@ TEST(cgroup, honors_parent_cgroup_limits) {
 }
 
 #endif
+
+
+TEST(tools, write_all_handles_small_frames_and_stalled_pipes) {
+	int descriptors[2] = {-1, -1};
+	ASSERT_EQ(::pipe(descriptors), 0);
+
+	const auto close_descriptors = [&]() {
+		if (descriptors[0] >= 0) {
+			(void)::close(descriptors[0]);
+			descriptors[0] = -1;
+		}
+		if (descriptors[1] >= 0) {
+			(void)::close(descriptors[1]);
+			descriptors[1] = -1;
+		}
+	};
+
+	ASSERT_TRUE(Tools::write_all(descriptors[1], "frame", std::chrono::milliseconds(50)));
+	std::array<char, 5> received{};
+	EXPECT_EQ(::read(descriptors[0], received.data(), received.size()), 5);
+	EXPECT_EQ(std::string(received.data(), received.size()), "frame");
+
+	const int original_flags = ::fcntl(descriptors[1], F_GETFL);
+	ASSERT_GE(original_flags, 0);
+	ASSERT_EQ(::fcntl(descriptors[1], F_SETFL, original_flags | O_NONBLOCK), 0);
+
+	std::array<char, 4096> filler{};
+	for (;;) {
+		const auto written = ::write(descriptors[1], filler.data(), filler.size());
+		if (written > 0)
+			continue;
+		ASSERT_LT(written, 0);
+		ASSERT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK);
+		break;
+	}
+	ASSERT_EQ(::fcntl(descriptors[1], F_SETFL, original_flags), 0);
+
+	const auto started = std::chrono::steady_clock::now();
+	EXPECT_FALSE(Tools::write_all(descriptors[1], "blocked-frame", std::chrono::milliseconds(25)));
+	EXPECT_LT(
+		std::chrono::steady_clock::now() - started,
+		std::chrono::milliseconds(500)
+	);
+	EXPECT_EQ(::fcntl(descriptors[1], F_GETFL), original_flags);
+
+	close_descriptors();
+}

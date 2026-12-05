@@ -17,6 +17,7 @@ tab-size = 4
 */
 
 #include <cmath>
+#include <cerrno>
 #include <cstddef>
 #include <limits>
 #include <vector>
@@ -31,6 +32,7 @@ tab-size = 4
 #include <cstdlib>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
@@ -223,6 +225,76 @@ namespace Term {
 // }
 
 namespace Tools {
+
+	auto write_all(const int fd, const std::string_view data,
+		const std::chrono::milliseconds timeout) noexcept -> bool {
+		if (fd < 0)
+			return false;
+		if (data.empty())
+			return true;
+
+		const int original_flags = fcntl(fd, F_GETFL);
+		if (original_flags < 0)
+			return false;
+
+		const bool changed_flags = (original_flags & O_NONBLOCK) == 0;
+		if (changed_flags and fcntl(fd, F_SETFL, original_flags | O_NONBLOCK) < 0)
+			return false;
+
+		const auto restore_flags = [&]() noexcept {
+			if (changed_flags)
+				(void)fcntl(fd, F_SETFL, original_flags);
+		};
+
+		const auto deadline = std::chrono::steady_clock::now() + timeout;
+		size_t offset = 0;
+		while (offset < data.size()) {
+			const auto remaining = data.size() - offset;
+			const auto chunk_size = std::min(
+				remaining, static_cast<size_t>(std::numeric_limits<ssize_t>::max())
+			);
+			const auto written = ::write(fd, data.data() + offset, chunk_size);
+			if (written > 0) {
+				offset += static_cast<size_t>(written);
+				continue;
+			}
+			if (written < 0 and errno == EINTR)
+				continue;
+			if (written < 0 and (errno == EAGAIN or errno == EWOULDBLOCK)) {
+				const auto now = std::chrono::steady_clock::now();
+				if (now >= deadline) {
+					restore_flags();
+					return false;
+				}
+
+				const auto remaining_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+					deadline - now
+				).count();
+				const auto poll_timeout = static_cast<int>(std::clamp<long long>(
+					remaining_ms, 1, std::numeric_limits<int>::max()
+				));
+				struct pollfd descriptor {
+					.fd = fd,
+					.events = POLLOUT,
+					.revents = 0,
+				};
+				const int ready = poll(&descriptor, 1, poll_timeout);
+				if (ready < 0 and errno == EINTR)
+					continue;
+				if (ready <= 0 or (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+					restore_flags();
+					return false;
+				}
+				continue;
+			}
+
+			restore_flags();
+			return false;
+		}
+
+		restore_flags();
+		return true;
+	}
 
 	string replace_ascii_control(string str, const char replacement) {
 		if (str.empty())
