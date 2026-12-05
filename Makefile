@@ -174,7 +174,7 @@ else ifeq ($(PLATFORM_LC),$(filter $(PLATFORM_LC),freebsd midnightbsd))
 		override ADDFLAGS += -lstdc++ -Wl,rpath=/usr/local/lib/gcc$(CXX_VERSION_MAJOR)
 	endif
 	ifeq ($(PLATFORM_LC),freebsd)
-		override ADDFLAGS += -DRUSTOP_FREEBSD_ZFS
+		override CXXFLAGS += -DRUSTOP_FREEBSD_ZFS
 		RUSTOP_ZFS_LIB := target/release/librustop_freebsd_zfs.a
 		RUSTOP_ZFS_SOURCES := Cargo.toml Cargo.lock crates/freebsd-zfs/Cargo.toml crates/freebsd-zfs/src/lib.rs
 		$(RUSTOP_ZFS_LIB): $(RUSTOP_ZFS_SOURCES)
