@@ -42,15 +42,19 @@ tab-size = 4
 #include <sys/mount.h>
 #include <sys/vmmeter.h>
 #include <sys/limits.h>
+#include <sys/wait.h>
 #include <vector>
 #include <vm/vm_param.h>
 #include <kvm.h>
 #include <paths.h>
 #include <fcntl.h>
+#include <spawn.h>
+#include <signal.h>
 #include <unistd.h>
 #include <devstat.h>
 
 #include <stdexcept>
+#include <cerrno>
 #include <cmath>
 #include <fstream>
 #include <numeric>
@@ -58,6 +62,7 @@ tab-size = 4
 #include <regex>
 #include <string>
 #include <memory>
+#include <sstream>
 #include <utility>
 #include <unordered_set>
 
@@ -73,6 +78,8 @@ using std::ifstream, std::numeric_limits, std::streamsize, std::round, std::max,
 namespace fs = std::filesystem;
 namespace rng = std::ranges;
 using namespace Tools;
+
+extern char **environ;
 
 //? --------------------------------------------------- FUNCTIONS -----------------------------------------------------
 
@@ -109,6 +116,117 @@ namespace Cpu {
 namespace Mem {
 	double old_uptime;
 	std::vector<string> zpools;
+
+	class ScopedFd {
+		int fd;
+	public:
+		explicit ScopedFd(int fd) : fd(fd) {}
+		~ScopedFd() { reset(); }
+		ScopedFd(const ScopedFd&) = delete;
+		ScopedFd& operator=(const ScopedFd&) = delete;
+		int get() const { return fd; }
+		void reset() {
+			if (fd >= 0) {
+				close(fd);
+				fd = -1;
+			}
+		}
+	};
+
+	class ChildProcess {
+		pid_t pid;
+	public:
+		explicit ChildProcess(pid_t pid) : pid(pid) {}
+		~ChildProcess() {
+			if (pid > 0) {
+				kill(pid, SIGKILL);
+				int status{};
+				while (waitpid(pid, &status, 0) == -1 and errno == EINTR) {}
+			}
+		}
+		ChildProcess(const ChildProcess&) = delete;
+		ChildProcess& operator=(const ChildProcess&) = delete;
+		bool wait(int& status) {
+			pid_t result;
+			do result = waitpid(pid, &status, 0);
+			while (result == -1 and errno == EINTR);
+			if (result != pid) {
+				pid = -1;
+				return false;
+			}
+			pid = -1;
+			return true;
+		}
+	};
+
+	// Execute system utilities with explicit arguments; untrusted values must
+	// never be interpreted by a shell.
+	string run_command(const char* executable, char* const argv[]) {
+		int pipefd[2];
+		if (pipe2(pipefd, O_CLOEXEC) == -1) return {};
+		ScopedFd read_pipe(pipefd[0]);
+		ScopedFd write_pipe(pipefd[1]);
+
+		posix_spawn_file_actions_t actions;
+		int error = posix_spawn_file_actions_init(&actions);
+		if (error != 0) {
+			Logger::debug("Could not initialize {} process: {}", executable, strerror(error));
+			return {};
+		}
+		error = posix_spawn_file_actions_adddup2(&actions, write_pipe.get(), STDOUT_FILENO);
+		if (error == 0) error = posix_spawn_file_actions_addclose(&actions, read_pipe.get());
+		if (error == 0) error = posix_spawn_file_actions_addclose(&actions, write_pipe.get());
+
+		posix_spawnattr_t attributes;
+		bool attributes_initialized = false;
+		if (error == 0) {
+			error = posix_spawnattr_init(&attributes);
+			attributes_initialized = error == 0;
+		}
+		if (error == 0) {
+			sigset_t child_signal_mask;
+			sigemptyset(&child_signal_mask);
+			error = posix_spawnattr_setsigmask(&attributes, &child_signal_mask);
+			if (error == 0) error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK);
+		}
+
+		pid_t pid{};
+		if (error == 0) error = posix_spawn(&pid, executable, &actions, &attributes, argv, environ);
+		if (attributes_initialized) posix_spawnattr_destroy(&attributes);
+		posix_spawn_file_actions_destroy(&actions);
+		write_pipe.reset();
+		if (error != 0) {
+			Logger::debug("Could not run {}: {}", executable, strerror(error));
+			return {};
+		}
+		ChildProcess child(pid);
+
+		string output;
+		char buffer[4096];
+		ssize_t bytes;
+		int read_error = 0;
+		for (;;) {
+			bytes = read(read_pipe.get(), buffer, sizeof(buffer));
+			if (bytes > 0) output.append(buffer, static_cast<size_t>(bytes));
+			else if (bytes < 0 and errno == EINTR) continue;
+			else {
+				if (bytes < 0) read_error = errno;
+				break;
+			}
+		}
+		read_pipe.reset();
+
+		int status{};
+		if (not child.wait(status)) {
+			Logger::debug("Could not wait for {} process: {}", executable, strerror(errno));
+			return {};
+		}
+		if (read_error != 0 or not WIFEXITED(status) or WEXITSTATUS(status) != 0) {
+			Logger::debug("{} failed", executable);
+			return {};
+		}
+		return output;
+	}
 
 	void get_zpools();
 }
@@ -501,28 +619,20 @@ namespace Mem {
 		while (cmp_greater(disk.io_activity.size(), width * 2)) disk.io_activity.pop_front();
 	}
 
-	class PipeWrapper {
-		public:
-			PipeWrapper(const char *file, const char *mode) {fd = popen(file, mode);}
-			virtual ~PipeWrapper() {if (fd) pclose(fd);}
-			auto operator()() -> FILE* { return fd;};
-		private:
-			FILE *fd;
-	};
-
 	// find all zpools in the system. Do this only at startup.
 	void get_zpools() {
 		std::regex toReplace("\\.");
-		PipeWrapper poolPipe = PipeWrapper("zpool list -H -o name", "r");
-
-		while (not std::feof(poolPipe())) {
-			char poolName[512];
-			size_t len = 512;
-			if (fgets(poolName, len, poolPipe())) {
-				poolName[strcspn(poolName, "\n")] = 0;
-				Logger::debug("zpool found: {}", poolName);
-				Mem::zpools.push_back(std::regex_replace(poolName, toReplace, "%25"));
-			}
+		char* const argv[] = {
+			const_cast<char*>("zpool"), const_cast<char*>("list"),
+			const_cast<char*>("-H"), const_cast<char*>("-o"),
+			const_cast<char*>("name"), nullptr
+		};
+		std::istringstream pools(Mem::run_command("/sbin/zpool", argv));
+		string poolName;
+		while (std::getline(pools, poolName)) {
+			if (poolName.empty()) continue;
+			Logger::debug("zpool found: {}", poolName);
+			Mem::zpools.push_back(std::regex_replace(poolName, toReplace, "%25"));
 		}
 	}
 
@@ -554,35 +664,31 @@ namespace Mem {
 
 		// this code is for ZFS mounts
 		for (const auto &poolName : Mem::zpools) {
-			char sysCtl[1024];
-			snprintf(sysCtl, sizeof(sysCtl), "sysctl kstat.zfs.%s.dataset | grep -E \'dataset_name|nread|nwritten\'", poolName.c_str());
-			PipeWrapper f = PipeWrapper(sysCtl, "r");
-			if (f()) {
-				char buf[512];
-				size_t len = 512;
-				uint64_t nread = 0, nwritten = 0;
-				while (not std::feof(f())) {
-					if (fgets(buf, len, f())) {
-						char *name = std::strtok(buf, ": \n");
-						char *value = std::strtok(nullptr, ": \n");
-						if (string(name).find("dataset_name") != string::npos) {
-							// create entry if datasetname matches with anything in mapping
-							// relies on the fact that the dataset name is last value in the list
-							// alternatively you could parse the objset-0x... when this changes, you have a new entry
-							string datasetname = string(value);// this is the zfs volume, like 'zroot/usr/home' -> this maps onto the device we get back from getmntinfo(3)
-							if (mapping.contains(datasetname)) {
-								string mountpoint = mapping.at(datasetname);
-								if (disks.contains(mountpoint)) {
-									auto& disk = disks.at(mountpoint);
-									assign_values(disk, nread, nwritten);
-								}
-							}
-						} else if (string(name).find("nread") != string::npos) {
-							nread = atoll(value);
-						} else if (string(name).find("nwritten") != string::npos) {
-							nwritten = atoll(value);
-						}
+			const string oid = fmt::format("kstat.zfs.{}.dataset", poolName);
+			char* const argv[] = {const_cast<char*>("sysctl"), const_cast<char*>(oid.c_str()), nullptr};
+			const string sysCtl = Mem::run_command("/sbin/sysctl", argv);
+			if (sysCtl.empty()) continue;
+
+			uint64_t nread = 0, nwritten = 0;
+			std::istringstream lines(sysCtl);
+			string line;
+			while (std::getline(lines, line)) {
+				const auto separator = line.find(':');
+				if (separator == string::npos) continue;
+				const string_view name(line.data(), separator);
+				const auto value_start = line.find_first_not_of(" \t", separator + 1);
+				if (value_start == string::npos) continue;
+				const string value = line.substr(value_start);
+				if (name.find("dataset_name") != string_view::npos) {
+					// The dataset name maps to the device returned by getmntinfo(3).
+					if (mapping.contains(value)) {
+						const string& mountpoint = mapping.at(value);
+						if (disks.contains(mountpoint)) assign_values(disks.at(mountpoint), nread, nwritten);
 					}
+				} else if (name.find("nread") != string_view::npos) {
+					nread = strtoull(value.c_str(), nullptr, 10);
+				} else if (name.find("nwritten") != string_view::npos) {
+					nwritten = strtoull(value.c_str(), nullptr, 10);
 				}
 			}
 		}
