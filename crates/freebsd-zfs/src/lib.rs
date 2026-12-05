@@ -180,6 +180,11 @@ fn copy_to_ffi_buffer(destination: *mut u8, capacity: usize, data: &[u8]) -> isi
 ///
 /// Returns the byte count, -1 on collection failure, or -2 when the output
 /// buffer is invalid or too small.
+///
+/// # Safety
+/// When `capacity` is nonzero, `destination` must point to a writable region
+/// containing at least `capacity` bytes. A null pointer is accepted only when
+/// the backend has no bytes to write.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rustop_freebsd_zfs_list_pools(
     destination: *mut u8,
@@ -197,6 +202,11 @@ pub unsafe extern "C" fn rustop_freebsd_zfs_list_pools(
 /// Output rows are UTF-8 TSV: dataset name, bytes read, bytes written.
 /// Returns the byte count, -1 on collection failure, or -2 for invalid or
 /// oversized input/output buffers.
+///
+/// # Safety
+/// When `pools_len` is nonzero, `pools` must point to a readable region of at
+/// least `pools_len` bytes. When `capacity` is nonzero, `destination` must
+/// point to a writable region of at least `capacity` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rustop_freebsd_zfs_collect(
     pools: *const u8,
