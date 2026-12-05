@@ -180,7 +180,7 @@ TEST(tools, terminal_control_sequences_are_removed) {
 	EXPECT_EQ(Tools::replace_ascii_control("plain\x1B[31mred\x1B[0m!"), "plainred!");
 	EXPECT_EQ(Tools::replace_ascii_control("left\x1B]52;c;clipboard\a" "right"), "leftright");
 	EXPECT_EQ(Tools::replace_ascii_control("left\x1BP1;2|private-data\x1B\\" "right"), "leftright");
-	EXPECT_EQ(Tools::replace_ascii_control("left\xC2\x9B" "2Jhidden" "right"), "leftright");
+	EXPECT_EQ(Tools::replace_ascii_control("left\xC2\x9B" "2Jright"), "leftright");
 	EXPECT_EQ(Tools::replace_ascii_control("left\xC2\x9D" "52;c;clipboard\xC2\x9C" "right"), "leftright");
 	EXPECT_EQ(Tools::replace_ascii_control("safe\xE2\x80\xAE" "hidden"), "safehidden");
 	EXPECT_EQ(Tools::replace_ascii_control("safe\ntext"), "safe text");

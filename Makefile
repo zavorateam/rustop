@@ -174,6 +174,7 @@ else ifeq ($(PLATFORM_LC),$(filter $(PLATFORM_LC),freebsd midnightbsd))
 		override ADDFLAGS += -lstdc++ -Wl,rpath=/usr/local/lib/gcc$(CXX_VERSION_MAJOR)
 	endif
 ifeq ($(PLATFORM_LC),freebsd)
+export MAKE = gmake
 override CXXFLAGS += -DRUSTOP_FREEBSD_ZFS
 RUSTOP_ZFS_LIB := target/release/librustop_freebsd_zfs.a
 RUSTOP_ZFS_SOURCES := Cargo.toml Cargo.lock crates/freebsd-zfs/Cargo.toml crates/freebsd-zfs/src/lib.rs
@@ -189,11 +190,13 @@ else ifeq ($(PLATFORM_LC),macos)
 	  override ADDFLAGS += -lIOReport
 	endif
 else ifeq ($(PLATFORM_LC),openbsd)
+export MAKE = gmake
 	PLATFORM_DIR := openbsd
 	THREADS	:= $(shell sysctl -n hw.ncpu || echo 1)
 	override ADDFLAGS += -lkvm -static-libstdc++
 	SU_GROUP := wheel
 else ifeq ($(PLATFORM_LC),netbsd)
+export MAKE = gmake
 	PLATFORM_DIR := netbsd
 	THREADS	:= $(shell sysctl -n hw.ncpu || echo 1)
 	override ADDFLAGS += -lkvm -lprop
