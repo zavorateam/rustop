@@ -13,7 +13,11 @@ make:
   - "Makefile"
   - *shared
 
-freebsd: "src/freebsd/**"
+freebsd:
+  - "src/freebsd/**"
+  - "crates/freebsd-zfs/**"
+  - "Cargo.toml"
+  - "Cargo.lock"
 linux: "src/linux/**"
 netbsd: "src/netbsd/**"
 openbsd: "src/openbsd/**"
