@@ -829,7 +829,7 @@ See [GPU compatibility](#gpu-compatibility) section for more about compiling wit
 1. **Install dependencies**
 
    ```bash
-   sudo pkg install gmake coreutils git lowdown
+   sudo pkg install gmake coreutils git lowdown rust
    ```
 
 2. **Clone repository**
@@ -915,10 +915,10 @@ See [GPU compatibility](#gpu-compatibility) section for more about compiling wit
 
 1. **Install build dependencies**
 
-   Requires Clang / GCC, CMake, Ninja, Lowdown and Git
+   Requires Clang / GCC, Rust (`rustc` and `cargo`), CMake, Ninja, Lowdown and Git
 
    ```bash
-   pkg install cmake ninja lowdown
+   pkg install cmake ninja lowdown rust
    ```
 
 2. **Clone the repository**
