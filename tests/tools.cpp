@@ -242,4 +242,15 @@ TEST(cgroup, collector_smoke_handles_host_namespace) {
 
 	}
 }
+
+TEST(cgroup, honors_parent_cgroup_limits) {
+	const auto cgroup = Cgroup::locate_current_cgroup_location(
+		"0::/tenant/container/worker\n",
+		"29 23 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n"
+	);
+	ASSERT_TRUE(cgroup.has_value());
+	EXPECT_EQ(cgroup->group, std::filesystem::path("/sys/fs/cgroup/tenant/container/worker"));
+	EXPECT_EQ(cgroup->mount_point, std::filesystem::path("/sys/fs/cgroup"));
+}
+
 #endif

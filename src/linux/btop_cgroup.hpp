@@ -8,6 +8,11 @@
 #include <string_view>
 
 namespace Cgroup {
+	struct location {
+		std::filesystem::path group;
+		std::filesystem::path mount_point;
+	};
+
 	struct pressure_info {
 		std::optional<double> some_avg10;
 		std::optional<double> full_avg10;
@@ -42,6 +47,8 @@ namespace Cgroup {
 	// Rejects non-absolute paths and traversal outside the mount root.
 	auto locate_current_cgroup(std::string_view cgroup_file, std::string_view mountinfo)
 		-> std::optional<std::filesystem::path>;
+	auto locate_current_cgroup_location(std::string_view cgroup_file, std::string_view mountinfo)
+		-> std::optional<location>;
 
 	// Called by the Linux collector. All files are read-only and optional.
 	void collect();

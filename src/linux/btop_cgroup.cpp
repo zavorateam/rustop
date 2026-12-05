@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iomanip>
 #include <mutex>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -35,7 +36,7 @@ namespace {
 				++offset;
 			if (offset == line.size())
 				break;
-			const auto end = line.find_first_of(" \t", offset);
+			const auto end = line.find_first_of(" \t\r\n", offset);
 			if (end == std::string_view::npos) {
 				fields.push_back(line.substr(offset));
 				break;
@@ -174,8 +175,8 @@ namespace Cgroup {
 		return found;
 	}
 
-	auto locate_current_cgroup(std::string_view cgroup_file, std::string_view mountinfo)
-		-> std::optional<std::filesystem::path> {
+	auto locate_current_cgroup_location(std::string_view cgroup_file, std::string_view mountinfo)
+		-> std::optional<location> {
 		std::string group_value;
 		std::size_t offset = 0;
 		while (offset < cgroup_file.size()) {
@@ -240,7 +241,7 @@ namespace Cgroup {
 					}
 					if (escapes)
 						continue;
-					return candidate;
+					return location{candidate, mount_point};
 				}
 			}
 			if (end == std::string_view::npos)
@@ -248,6 +249,54 @@ namespace Cgroup {
 			offset = end + 1;
 		}
 		return std::nullopt;
+	}
+
+	auto locate_current_cgroup(std::string_view cgroup_file, std::string_view mountinfo)
+		-> std::optional<std::filesystem::path> {
+		const auto resolved = locate_current_cgroup_location(cgroup_file, mountinfo);
+		if (!resolved)
+			return std::nullopt;
+		return resolved->group;
+	}
+
+	namespace {
+		auto effective_limit(const std::filesystem::path& group,
+			const std::filesystem::path& mount_point, std::string_view filename,
+			bool cpu_quota) -> std::optional<double> {
+			std::optional<double> effective;
+			auto current = group;
+			for (;;) {
+				if (const auto content = read_small_file(current / filename)) {
+					std::optional<double> limit;
+					if (cpu_quota)
+						limit = parse_cpu_max(*content);
+					else if (const auto bytes = parse_limit(*content))
+						limit = static_cast<double>(*bytes);
+					if (limit)
+						effective = effective ? std::min(*effective, *limit) : limit;
+				}
+
+				if (current == mount_point)
+					break;
+				const auto parent = current.parent_path();
+				if (parent == current)
+					break;
+				const auto relative = parent.lexically_relative(mount_point);
+				if (relative.empty() && parent != mount_point)
+					break;
+				bool escapes = false;
+				for (const auto& component : relative) {
+					if (component == "..") {
+						escapes = true;
+						break;
+					}
+				}
+				if (escapes)
+					break;
+				current = parent;
+			}
+			return effective;
+		}
 	}
 
 	void collect() {
@@ -264,7 +313,8 @@ namespace Cgroup {
 			return;
 		}
 
-		const auto group = locate_current_cgroup(*cgroup_file, *mountinfo);
+		const auto resolved = locate_current_cgroup_location(*cgroup_file, *mountinfo);
+		const auto group = resolved ? std::optional<std::filesystem::path>(resolved->group) : std::nullopt;
 		if (!group) {
 			std::lock_guard lock(stats_mutex);
 			current_stats = {};
@@ -278,8 +328,9 @@ namespace Cgroup {
 		next.path = group->string();
 		next.available = true;
 
-		if (const auto value = read_small_file(*group / "cpu.max"))
-			next.cpu_limit_cores = parse_cpu_max(*value);
+		next.cpu_limit_cores = effective_limit(
+			resolved->group, resolved->mount_point, "cpu.max", true
+		);
 
 		if (const auto value = read_small_file(*group / "cpu.stat")) {
 			next.cpu_usage_usec = read_stat_value(*value, "usage_usec");
@@ -290,8 +341,10 @@ namespace Cgroup {
 
 		if (const auto value = read_small_file(*group / "memory.current"))
 			next.memory_current_bytes = parse_limit(*value);
-		if (const auto value = read_small_file(*group / "memory.max"))
-			next.memory_limit_bytes = parse_limit(*value);
+		if (const auto limit = effective_limit(
+			resolved->group, resolved->mount_point, "memory.max", false
+		); limit && *limit <= static_cast<double>(std::numeric_limits<std::uint64_t>::max()))
+			next.memory_limit_bytes = static_cast<std::uint64_t>(*limit);
 		if (const auto value = read_small_file(*group / "memory.stat")) {
 			next.memory_anon_bytes = read_stat_value(*value, "anon");
 			next.memory_file_bytes = read_stat_value(*value, "file");
