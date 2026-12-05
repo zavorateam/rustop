@@ -234,4 +234,16 @@ TEST(cgroup, rejects_parent_traversal) {
 		"29 23 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n"
 	).has_value());
 }
+TEST(cgroup, collector_smoke_handles_host_namespace) {
+	Cgroup::collect();
+	const auto value = Cgroup::current();
+	if (value.available) {
+		EXPECT_FALSE(value.path.empty());
+		EXPECT_FALSE(Cgroup::summary().empty() || (
+			!value.cpu_usage_cores && !value.cpu_limit_cores && !value.memory_current_bytes
+			&& !value.cpu_pressure.some_avg10 && !value.memory_pressure.some_avg10
+			&& !value.io_pressure.some_avg10
+		));
+	}
+}
 #endif

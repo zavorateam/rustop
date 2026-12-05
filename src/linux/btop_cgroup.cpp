@@ -4,9 +4,9 @@
 
 #include <charconv>
 #include <chrono>
+#include <chrono>
 #include <fstream>
 #include <iomanip>
-#include <iterator>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -14,7 +14,6 @@
 #include <utility>
 #include <vector>
 
-#include "../btop_log.hpp"
 
 namespace {
 	using Clock = std::chrono::steady_clock;
@@ -192,11 +191,14 @@ namespace Cgroup {
 		if (group_value.empty() || group_value.front() != '/')
 			return std::nullopt;
 
-		const std::filesystem::path group_path = std::filesystem::path(group_value).lexically_normal();
-		for (const auto& component : group_path) {
+		const std::filesystem::path raw_group_path(group_value);
+		if (!raw_group_path.is_absolute())
+			return std::nullopt;
+		for (const auto& component : raw_group_path) {
 			if (component == "..")
 				return std::nullopt;
 		}
+		const std::filesystem::path group_path = raw_group_path.lexically_normal();
 
 		offset = 0;
 		while (offset < mountinfo.size()) {
