@@ -81,8 +81,7 @@ fn list_pools() -> Result<Vec<u8>, ()> {
 }
 
 fn valid_dataset_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.bytes().any(|byte| byte.is_ascii_control())
+    !name.is_empty() && !name.bytes().any(|byte| byte.is_ascii_control())
 }
 
 fn parse_dataset_stats(output: &str) -> Result<Vec<DatasetStats>, ()> {
