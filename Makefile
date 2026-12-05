@@ -1,5 +1,7 @@
 #* Btop++ makefile
 
+.DEFAULT_GOAL := all
+
 MAKEFILE_VERSION = 1.6
 
 E = \033[

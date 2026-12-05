@@ -6,12 +6,14 @@ use std::fmt::Write as _;
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::thread;
+use std::time::{Duration, Instant};
 
 const MAX_COMMAND_OUTPUT: usize = 256 * 1024;
 const MAX_POOL_INPUT: usize = 16 * 1024;
 const MAX_SANITIZE_INPUT: usize = 64 * 1024;
 const MAX_FFI_OUTPUT: usize = 1024 * 1024;
 const MAX_WORKERS: usize = 8;
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct DatasetStats {
@@ -35,6 +37,14 @@ fn encode_pool_name(name: &str) -> Option<String> {
 }
 
 fn run_bounded(program: &str, args: &[&str]) -> Result<Vec<u8>, ()> {
+    run_bounded_with_timeout(program, args, COMMAND_TIMEOUT)
+}
+
+fn run_bounded_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Vec<u8>, ()> {
     let mut child = Command::new(program)
         .args(args)
         .env_clear()
@@ -45,28 +55,66 @@ fn run_bounded(program: &str, args: &[&str]) -> Result<Vec<u8>, ()> {
         .spawn()
         .map_err(|_| ())?;
 
-    let Some(mut stdout) = child.stdout.take() else {
+    let Some(stdout) = child.stdout.take() else {
         let _ = child.kill();
         let _ = child.wait();
         return Err(());
     };
-    let mut output = Vec::with_capacity(4096);
-    let read_result = (&mut stdout)
-        .take((MAX_COMMAND_OUTPUT + 1) as u64)
-        .read_to_end(&mut output);
-    drop(stdout);
 
-    if read_result.is_err() || output.len() > MAX_COMMAND_OUTPUT {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(());
-    }
+    // Drain stdout concurrently so a command cannot block while its pipe fills.
+    let reader = thread::spawn(move || {
+        let mut output = Vec::with_capacity(4096);
+        let result = stdout
+            .take((MAX_COMMAND_OUTPUT + 1) as u64)
+            .read_to_end(&mut output);
+        (output, result.is_ok())
+    });
 
-    let status = child.wait().map_err(|_| ())?;
-    if !status.success() {
-        return Err(());
+    let deadline = Instant::now().checked_add(timeout).ok_or(())?;
+    let mut reader = Some(reader);
+    let mut output: Option<Vec<u8>> = None;
+
+    loop {
+        if reader.as_ref().is_some_and(thread::JoinHandle::is_finished) {
+            let handle = reader.take().ok_or(())?;
+            let (bytes, read_ok) = handle.join().map_err(|_| ())?;
+            if !read_ok || bytes.len() > MAX_COMMAND_OUTPUT {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(());
+            }
+            output = Some(bytes);
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if let Some(bytes) = output.take() {
+                    return if status.success() { Ok(bytes) } else { Err(()) };
+                }
+            }
+            Ok(None) => {}
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(());
+            }
+        }
+
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            // The child has been reaped. Do not let a broken reader thread hold
+            // this collector open indefinitely if a descendant inherited stdout.
+            if let Some(handle) = reader.take() {
+                if handle.is_finished() {
+                    let _ = handle.join();
+                }
+            }
+            return Err(());
+        }
+
+        thread::sleep(Duration::from_millis(10));
     }
-    Ok(output)
 }
 
 fn list_pools() -> Result<Vec<u8>, ()> {
@@ -422,6 +470,20 @@ mod tests {
 
         let output = sanitize_terminal_text(&[b'a', 0xFF, b'\n', 0x1B, b'[', b'2', b'J'], b'\x1B');
         assert_eq!(String::from_utf8(output).unwrap(), "a\u{FFFD} ");
+    }
+
+
+    #[test]
+    fn terminates_commands_that_exceed_the_deadline() {
+        let started = Instant::now();
+        let result = run_bounded_with_timeout(
+            "/bin/sleep",
+            &["2"],
+            Duration::from_millis(75),
+        );
+
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
