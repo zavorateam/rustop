@@ -22,6 +22,7 @@ namespace Cgroup {
 		std::optional<std::uint64_t> nr_periods;
 		std::optional<std::uint64_t> nr_throttled;
 		std::optional<std::uint64_t> throttled_usec;
+		std::optional<double> throttle_percent;
 		std::optional<std::uint64_t> memory_current_bytes;
 		std::optional<std::uint64_t> memory_limit_bytes;
 		std::optional<std::uint64_t> memory_anon_bytes;

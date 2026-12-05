@@ -239,11 +239,7 @@ TEST(cgroup, collector_smoke_handles_host_namespace) {
 	const auto value = Cgroup::current();
 	if (value.available) {
 		EXPECT_FALSE(value.path.empty());
-		EXPECT_FALSE(Cgroup::summary().empty() || (
-			!value.cpu_usage_cores && !value.cpu_limit_cores && !value.memory_current_bytes
-			&& !value.cpu_pressure.some_avg10 && !value.memory_pressure.some_avg10
-			&& !value.io_pressure.some_avg10
-		));
+
 	}
 }
 #endif

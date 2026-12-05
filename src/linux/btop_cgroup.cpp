@@ -23,6 +23,8 @@ namespace {
 	std::mutex stats_mutex;
 	Cgroup::stats current_stats;
 	std::optional<std::uint64_t> previous_cpu_usage_usec;
+	std::optional<std::uint64_t> previous_nr_periods;
+	std::optional<std::uint64_t> previous_nr_throttled;
 	Clock::time_point previous_sample_time{};
 
 	auto split_fields(std::string_view line) -> std::vector<std::string_view> {
@@ -256,6 +258,8 @@ namespace Cgroup {
 			std::lock_guard lock(stats_mutex);
 			current_stats = {};
 			previous_cpu_usage_usec.reset();
+			previous_nr_periods.reset();
+			previous_nr_throttled.reset();
 			previous_sample_time = {};
 			return;
 		}
@@ -319,6 +323,26 @@ namespace Cgroup {
 				previous_cpu_usage_usec.reset();
 				previous_sample_time = {};
 			}
+
+			if (next.nr_periods && next.nr_throttled) {
+				if (previous_nr_periods && previous_nr_throttled
+					&& *next.nr_periods >= *previous_nr_periods
+					&& *next.nr_throttled >= *previous_nr_throttled) {
+					const auto period_delta = *next.nr_periods - *previous_nr_periods;
+					const auto throttled_delta = *next.nr_throttled - *previous_nr_throttled;
+					if (period_delta > 0) {
+						next.throttle_percent = std::min(
+							100.0, static_cast<double>(throttled_delta) * 100.0
+								/ static_cast<double>(period_delta));
+					}
+				}
+				previous_nr_periods = next.nr_periods;
+				previous_nr_throttled = next.nr_throttled;
+			}
+			else {
+				previous_nr_periods.reset();
+				previous_nr_throttled.reset();
+			}
 			current_stats = std::move(next);
 		}
 	}
@@ -344,6 +368,9 @@ namespace Cgroup {
 		else if (value.cpu_limit_cores) {
 			result += " C/" + format_decimal(*value.cpu_limit_cores) + "c";
 		}
+
+		if (value.throttle_percent)
+			result += " T" + format_decimal(*value.throttle_percent) + "%";
 
 		if (value.memory_current_bytes) {
 			result += " M" + format_decimal(static_cast<double>(*value.memory_current_bytes) / BYTES_PER_GIB);
