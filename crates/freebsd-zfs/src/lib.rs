@@ -479,7 +479,8 @@ pub unsafe extern "C" fn rustop_freebsd_zfs_collect(
 #[cfg(test)]
 mod tests {
     use super::{
-        DatasetStats, encode_pool_name, parse_dataset_stats, sanitize_terminal_text, valid_pool_name,
+        DatasetStats, encode_pool_name, parse_dataset_stats, sanitize_terminal_text,
+        valid_pool_name,
     };
 
     #[test]
