@@ -443,9 +443,10 @@ pub unsafe extern "C" fn rustop_freebsd_zfs_collect(
 #[cfg(test)]
 mod tests {
     use super::{
-        DatasetStats, encode_pool_name, parse_dataset_stats, sanitize_terminal_text,
-        valid_pool_name,
+        DatasetStats, encode_pool_name, parse_dataset_stats, run_bounded_with_timeout,
+        sanitize_terminal_text, valid_pool_name,
     };
+    use std::time::{Duration, Instant};
 
     #[test]
     fn removes_terminal_control_sequences_and_bidi_controls() {
@@ -476,11 +477,7 @@ mod tests {
     #[test]
     fn terminates_commands_that_exceed_the_deadline() {
         let started = Instant::now();
-        let result = run_bounded_with_timeout(
-            "/bin/sleep",
-            &["2"],
-            Duration::from_millis(75),
-        );
+        let result = run_bounded_with_timeout("/bin/sleep", &["2"], Duration::from_millis(75));
 
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(1));
