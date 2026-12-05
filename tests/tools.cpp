@@ -199,7 +199,10 @@ TEST(tools, terminal_control_sequences_are_removed) {
 
 #ifdef __linux__
 TEST(cgroup, parses_cpu_and_memory_limits) {
-	EXPECT_DOUBLE_EQ(Cgroup::parse_cpu_max("150000 100000\n").value(), 1.5);
+	const auto cpu_limit = Cgroup::parse_cpu_max("150000 100000\n");
+	ASSERT_TRUE(cpu_limit.has_value());
+	EXPECT_DOUBLE_EQ(*cpu_limit, 1.5);
+	EXPECT_DOUBLE_EQ(Cgroup::parse_cpu_max("150000\t100000\r\n").value(), 1.5);
 	EXPECT_FALSE(Cgroup::parse_cpu_max("max 100000").has_value());
 	EXPECT_EQ(Cgroup::parse_limit("4096\n").value(), 4096U);
 	EXPECT_FALSE(Cgroup::parse_limit("max\n").has_value());

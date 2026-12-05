@@ -8,7 +8,6 @@
 #include <fstream>
 #include <iomanip>
 #include <mutex>
-#include <limits>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -32,7 +31,7 @@ namespace {
 		std::vector<std::string_view> fields;
 		std::size_t offset = 0;
 		while (offset < line.size()) {
-			while (offset < line.size() && (line[offset] == ' ' || line[offset] == '\t'))
+			while (offset < line.size() && (line[offset] == ' ' || line[offset] == '\t' || line[offset] == '\r' || line[offset] == '\n'))
 				++offset;
 			if (offset == line.size())
 				break;
@@ -260,19 +259,45 @@ namespace Cgroup {
 	}
 
 	namespace {
-		auto effective_limit(const std::filesystem::path& group,
-			const std::filesystem::path& mount_point, std::string_view filename,
-			bool cpu_quota) -> std::optional<double> {
+		auto effective_cpu_limit(const std::filesystem::path& group,
+			const std::filesystem::path& mount_point) -> std::optional<double> {
 			std::optional<double> effective;
 			auto current = group;
 			for (;;) {
-				if (const auto content = read_small_file(current / filename)) {
-					std::optional<double> limit;
-					if (cpu_quota)
-						limit = parse_cpu_max(*content);
-					else if (const auto bytes = parse_limit(*content))
-						limit = static_cast<double>(*bytes);
-					if (limit)
+				if (const auto content = read_small_file(current / "cpu.max")) {
+					if (const auto limit = parse_cpu_max(*content))
+						effective = effective ? std::min(*effective, *limit) : limit;
+				}
+
+				if (current == mount_point)
+					break;
+				const auto parent = current.parent_path();
+				if (parent == current)
+					break;
+				const auto relative = parent.lexically_relative(mount_point);
+				if (relative.empty() && parent != mount_point)
+					break;
+				bool escapes = false;
+				for (const auto& component : relative) {
+					if (component == "..") {
+						escapes = true;
+						break;
+					}
+				}
+				if (escapes)
+					break;
+				current = parent;
+			}
+			return effective;
+		}
+
+		auto effective_memory_limit(const std::filesystem::path& group,
+			const std::filesystem::path& mount_point) -> std::optional<std::uint64_t> {
+			std::optional<std::uint64_t> effective;
+			auto current = group;
+			for (;;) {
+				if (const auto content = read_small_file(current / "memory.max")) {
+					if (const auto limit = parse_limit(*content))
 						effective = effective ? std::min(*effective, *limit) : limit;
 				}
 
@@ -328,9 +353,7 @@ namespace Cgroup {
 		next.path = group->string();
 		next.available = true;
 
-		next.cpu_limit_cores = effective_limit(
-			resolved->group, resolved->mount_point, "cpu.max", true
-		);
+		next.cpu_limit_cores = effective_cpu_limit(resolved->group, resolved->mount_point);
 
 		if (const auto value = read_small_file(*group / "cpu.stat")) {
 			next.cpu_usage_usec = read_stat_value(*value, "usage_usec");
@@ -341,10 +364,7 @@ namespace Cgroup {
 
 		if (const auto value = read_small_file(*group / "memory.current"))
 			next.memory_current_bytes = parse_limit(*value);
-		if (const auto limit = effective_limit(
-			resolved->group, resolved->mount_point, "memory.max", false
-		); limit && *limit <= static_cast<double>(std::numeric_limits<std::uint64_t>::max()))
-			next.memory_limit_bytes = static_cast<std::uint64_t>(*limit);
+		next.memory_limit_bytes = effective_memory_limit(resolved->group, resolved->mount_point);
 		if (const auto value = read_small_file(*group / "memory.stat")) {
 			next.memory_anon_bytes = read_stat_value(*value, "anon");
 			next.memory_file_bytes = read_stat_value(*value, "file");
