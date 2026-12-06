@@ -2,6 +2,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(unused_must_use)]
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read;
 use std::path::Path;
@@ -170,35 +171,72 @@ fn valid_dataset_name(name: &str) -> bool {
 }
 
 fn parse_dataset_stats(output: &str) -> Result<Vec<DatasetStats>, ()> {
-    let mut datasets = Vec::new();
-    let mut current = DatasetStats::default();
+    #[derive(Default)]
+    struct PartialDatasetStats {
+        name: Option<String>,
+        read: Option<u64>,
+        written: Option<u64>,
+    }
+
+    // sysctl emits each kstat leaf as a separate fully qualified MIB. The
+    // field order is not a record boundary: dataset_name may appear before
+    // nread/nwritten, so group fields by the complete objset MIB prefix.
+    let mut datasets = BTreeMap::<String, PartialDatasetStats>::new();
 
     for line in output.lines() {
-        // `sysctl kstat.zfs.<pool>.dataset` prints each leaf as a fully
-        // qualified MIB name followed by its value, for example:
-        // `kstat.zfs.tank.dataset.objset-0x10b.nread: 123`. The statistic
-        // name is the final MIB component, not a second `key: value` pair.
         let Some((mib, value)) = line.split_once(": ") else {
             continue;
         };
+        let Some((objset_prefix, field)) = mib.rsplit_once('.') else {
+            continue;
+        };
+        if !objset_prefix.contains(".dataset.objset-") {
+            continue;
+        }
         let value = value.trim();
+        let dataset = datasets.entry(objset_prefix.to_owned()).or_default();
 
-        match mib.rsplit('.').next().unwrap_or_default() {
-            "nread" => current.read = value.parse().map_err(|_| ())?,
-            "nwritten" => current.written = value.parse().map_err(|_| ())?,
+        match field {
+            "nread" => {
+                if dataset
+                    .read
+                    .replace(value.parse().map_err(|_| ())?)
+                    .is_some()
+                {
+                    return Err(());
+                }
+            }
+            "nwritten" => {
+                if dataset
+                    .written
+                    .replace(value.parse().map_err(|_| ())?)
+                    .is_some()
+                {
+                    return Err(());
+                }
+            }
             "dataset_name" => {
                 if !valid_dataset_name(value) {
                     return Err(());
                 }
-                current.name.clear();
-                current.name.push_str(value);
-                datasets.push(std::mem::take(&mut current));
+                if dataset.name.replace(value.to_owned()).is_some() {
+                    return Err(());
+                }
             }
             _ => {}
         }
     }
 
-    Ok(datasets)
+    datasets
+        .into_values()
+        .map(|dataset| {
+            Ok(DatasetStats {
+                name: dataset.name.ok_or(())?,
+                read: dataset.read.ok_or(())?,
+                written: dataset.written.ok_or(())?,
+            })
+        })
+        .collect()
 }
 
 fn collect_pool(pool: &str) -> Result<Vec<DatasetStats>, ()> {
@@ -541,12 +579,15 @@ mod tests {
     #[test]
     fn parses_multiple_dataset_records() {
         let input = concat!(
-            "kstat.zfs.tank.dataset.objset-0x10b.nread: 123\n",
-            "kstat.zfs.tank.dataset.objset-0x10b.nwritten: 456\n",
+            // FreeBSD's documented example lists dataset_name after counters.
             "kstat.zfs.tank.dataset.objset-0x10b.dataset_name: tank/home\n",
-            "kstat.zfs.tank.dataset.objset-0x10c.nread: 7\n",
+            // Interleave records and shuffle field order to prove grouping is
+            // based on the full objset prefix, not adjacency or leaf order.
             "kstat.zfs.tank.dataset.objset-0x10c.nwritten: 9\n",
+            "kstat.zfs.tank.dataset.objset-0x10b.nwritten: 456\n",
             "kstat.zfs.tank.dataset.objset-0x10c.dataset_name: tank/var\n",
+            "kstat.zfs.tank.dataset.objset-0x10b.nread: 123\n",
+            "kstat.zfs.tank.dataset.objset-0x10c.nread: 7\n",
         );
 
         assert_eq!(
@@ -563,6 +604,44 @@ mod tests {
                     written: 9,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn rejects_incomplete_malformed_and_duplicate_dataset_leaves() {
+        // A missing counter or dataset name must not silently produce a
+        // partial record (or shift counters onto a neighboring dataset).
+        assert!(
+            parse_dataset_stats(concat!(
+                "kstat.zfs.tank.dataset.objset-0x10b.dataset_name: tank/home\n",
+                "kstat.zfs.tank.dataset.objset-0x10b.nread: 123\n",
+            ))
+            .is_err()
+        );
+        assert!(
+            parse_dataset_stats(concat!(
+                "kstat.zfs.tank.dataset.objset-0x10b.nread: 123\n",
+                "kstat.zfs.tank.dataset.objset-0x10b.nwritten: 456\n",
+            ))
+            .is_err()
+        );
+
+        assert!(
+            parse_dataset_stats(concat!(
+                "kstat.zfs.tank.dataset.objset-0x10b.dataset_name: tank/home\n",
+                "kstat.zfs.tank.dataset.objset-0x10b.nread: 123\n",
+                "kstat.zfs.tank.dataset.objset-0x10b.nread: 124\n",
+                "kstat.zfs.tank.dataset.objset-0x10b.nwritten: 456\n",
+            ))
+            .is_err()
+        );
+        assert!(
+            parse_dataset_stats(concat!(
+                "kstat.zfs.tank.dataset.objset-0x10b.dataset_name: tank/home\n",
+                "kstat.zfs.tank.dataset.objset-0x10b.nread: not-a-number\n",
+                "kstat.zfs.tank.dataset.objset-0x10b.nwritten: 456\n",
+            ))
+            .is_err()
         );
     }
 
