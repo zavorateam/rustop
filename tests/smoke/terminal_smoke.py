@@ -54,6 +54,8 @@ def terminal_lifecycle(binary: str, home: str) -> None:
 
     output = bytearray()
     sent_quit = False
+    entered_screen_at = None
+    child_status = None
     peak_rss_kib = 0
     next_rss_sample = time.monotonic()
     deadline = time.monotonic() + 15
@@ -67,17 +69,23 @@ def terminal_lifecycle(binary: str, home: str) -> None:
                 except OSError:
                     chunk = b""
                 if not chunk:
-                    waited, status = os.waitpid(pid, 0)
-                    pid = -1
-                    if waited == -1 or not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
-                        fail(f"interactive btop exited abnormally (wait status {status})", bytes(output))
+                    # EOF/EIO means all bytes queued on the PTY master were drained.
+                    if pid > 0:
+                        waited, child_status = os.waitpid(pid, 0)
+                        pid = -1
+                        if waited == -1:
+                            fail("could not reap interactive btop", bytes(output))
                     break
                 output.extend(chunk)
-                if not sent_quit and b"\x1b[?1049h" in output:
-                    # Let the first frame reach the PTY before requesting a clean quit.
-                    time.sleep(0.25)
-                    os.write(master, b"q")
-                    sent_quit = True
+                if not sent_quit and b"\033[?1049h" in output:
+                    if entered_screen_at is None:
+                        entered_screen_at = time.monotonic()
+                    # Wait for a complete CPU panel frame before requesting clean exit.
+                    if b"CPU" in output:
+                        os.write(master, b"q")
+                        sent_quit = True
+                    elif time.monotonic() - entered_screen_at > 5:
+                        fail("btop did not render the CPU panel within 5 seconds", bytes(output))
 
             if time.monotonic() >= next_rss_sample:
                 rss = subprocess.run(
@@ -90,19 +98,23 @@ def terminal_lifecycle(binary: str, home: str) -> None:
                     peak_rss_kib = max(peak_rss_kib, int(rss.stdout.strip()))
                 next_rss_sample = time.monotonic() + 0.25
 
-            waited, status = os.waitpid(pid, os.WNOHANG)
-            if waited == pid:
-                pid = -1
-                if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
-                    fail(f"interactive btop exited abnormally (wait status {status})", bytes(output))
-                break
+            if pid > 0:
+                waited, status = os.waitpid(pid, os.WNOHANG)
+                if waited == pid:
+                    pid = -1
+                    child_status = status
+                    if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+                        fail(f"interactive btop exited abnormally (wait status {status})", bytes(output))
+                    # Keep reading: terminal restore bytes may still be queued on the PTY master.
         else:
             fail("interactive btop did not exit within 15 seconds", bytes(output))
 
         if not sent_quit:
             fail("btop never entered the alternate screen; PTY startup failed", bytes(output))
+        if child_status is None or not os.WIFEXITED(child_status) or os.WEXITSTATUS(child_status) != 0:
+            fail(f"interactive btop did not exit cleanly (wait status {child_status})", bytes(output))
         if b"CPU" not in output:
-            fail("btop entered the alternate screen but did not render the CPU panel", bytes(output))
+            fail("btop exited without rendering the CPU panel", bytes(output))
         if peak_rss_kib == 0:
             fail("could not sample btop resident memory with ps", bytes(output))
         if peak_rss_kib > 512 * 1024:

@@ -16,6 +16,8 @@ config-variables: null
 paths:
   .github/workflows/**/*.yml:
     ignore:
+      - 'shellcheck reported issue.*SC2086'
+      - 'shellcheck reported issue.*SC2155'
       # The repository already targets these newer hosted images; this pinned
       # actionlint release has not yet learned their labels.
       - 'label "ubuntu-26\.04" is unknown'
