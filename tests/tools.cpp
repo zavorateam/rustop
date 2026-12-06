@@ -44,6 +44,21 @@ struct HumanizerCase {
 	std::string expected;
 };
 
+// Avoid GoogleTest's raw-object byte printer: struct padding is intentionally
+// uninitialized and otherwise produces Valgrind false positives when a test
+// parameter is printed in a failure message.
+void PrintTo(const HumanizerCase& value, std::ostream* output) {
+	*output << "HumanizerCase{" << std::boolalpha
+		<< "base10_sizes=" << value.base10_sizes
+		<< ", base10_bitrate=" << value.base10_bitrate
+		<< ", value=" << value.value
+		<< ", shorten=" << value.shorten
+		<< ", start=" << value.start
+		<< ", bit=" << value.bit
+		<< ", per_second=" << value.per_second
+		<< ", expected=" << value.expected << '}';
+}
+
 class FloatingHumanizerTest : public testing::TestWithParam<HumanizerCase> {
 protected:
 	bool old_base10_sizes;
