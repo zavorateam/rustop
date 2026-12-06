@@ -244,6 +244,14 @@ TEST(tools, terminal_control_sequences_are_removed) {
 	}
 }
 
+TEST(menu, signal_name_lookup_rejects_out_of_range_signal_numbers) {
+	EXPECT_TRUE(Menu::signal_name(-1).empty());
+	EXPECT_TRUE(Menu::signal_name(0).empty());
+	EXPECT_FALSE(Menu::signal_name(31).empty());
+	EXPECT_TRUE(Menu::signal_name(32).empty());
+	EXPECT_TRUE(Menu::signal_name(64).empty());
+}
+
 
 #ifdef __linux__
 TEST(cgroup, parses_cpu_and_memory_limits) {

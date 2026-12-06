@@ -131,6 +131,11 @@ namespace Menu {
 #endif
 	};
 
+	std::string_view signal_name(const int signal) noexcept {
+		if (signal <= 0 or signal >= static_cast<int>(P_Signals.size())) return {};
+		return P_Signals[static_cast<size_t>(signal)];
+	}
+
   std::unordered_map<string, Input::Mouse_loc> mouse_mappings;
 
    const array<array<string, 3>, 3> menu_normal = {
@@ -1160,14 +1165,15 @@ namespace Menu {
 		if (redraw) {
 			atomic_wait(Runner::active);
 			const auto p_name = replace_terminal_control(s_pid == Config::getI("detailed_pid") ? Proc::detailed.entry.name : Config::getS("selected_name"));
+			const auto selected_signal_name = signal_name(signalToSend);
 			vector<string> cont_vec = {
 				Fx::b + Theme::c("main_fg") + "Send signal: " + Fx::ub + Theme::c("hi_fg") + to_string(signalToSend)
-				+ (signalToSend > 0 and signalToSend <= 32 ? Theme::c("main_fg") + " (" + P_Signals.at(signalToSend) + ')' : ""),
+				+ (not selected_signal_name.empty() ? Theme::c("main_fg") + " (" + string(selected_signal_name) + ')' : ""),
 
 				Fx::b + Theme::c("main_fg") + "To PID: " + Fx::ub + Theme::c("hi_fg") + to_string(s_pid.value()) + Theme::c("main_fg") + " ("
 				+ uresize(p_name, 16) + ')' + Fx::reset,
 			};
-			messageBox = Menu::msgBox{50, 1, cont_vec, (signalToSend > 1 and signalToSend <= 32 and signalToSend != 17 ? P_Signals.at(signalToSend) : "signal")};
+			messageBox = Menu::msgBox{50, 1, cont_vec, (not selected_signal_name.empty() and signalToSend != 17 ? selected_signal_name : "signal")};
 			Global::overlay = messageBox();
 		}
 		auto ret = messageBox.input(key);
