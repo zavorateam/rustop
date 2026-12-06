@@ -376,7 +376,7 @@ install:
 	@chmod 755 $(DESTDIR)$(PREFIX)/bin/btop
 	@$(call green,Installing doc to: $(WHITE)$(DESTDIR)$(PREFIX)/share/doc/btop)
 	@mkdir -p $(DESTDIR)$(PREFIX)/share/doc/btop
-	@cp -p README.md $(DESTDIR)$(PREFIX)/share/doc/btop
+	@cp -p README.md CHANGELOG.md LICENSE $(DESTDIR)$(PREFIX)/share/doc/btop
 	@mkdir -p $(DESTDIR)$(PREFIX)/share/btop
 	@$(call green,Installing themes to: $(WHITE)$(DESTDIR)$(PREFIX)/share/btop/themes)
 	@cp -pr themes $(DESTDIR)$(PREFIX)/share/btop
@@ -415,6 +415,9 @@ uninstall:
 	@rm -rfv $(DESTDIR)$(PREFIX)/bin/btop
 	@$(call red,Removing: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/btop)
 	@rm -rfv $(DESTDIR)$(PREFIX)/share/btop
+	@$(call red,Removing documentation: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/doc/btop)
+	@rm -fv $(DESTDIR)$(PREFIX)/share/doc/btop/README.md $(DESTDIR)$(PREFIX)/share/doc/btop/CHANGELOG.md $(DESTDIR)$(PREFIX)/share/doc/btop/LICENSE
+	@rmdir $(DESTDIR)$(PREFIX)/share/doc/btop 2>/dev/null || true
 	@$(call red,Removing: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/applications/btop.desktop)
 	@rm -rfv $(DESTDIR)$(PREFIX)/share/applications/btop.desktop
 	@$(call red,Removing: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps/btop.png)

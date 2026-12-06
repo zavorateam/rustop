@@ -332,6 +332,7 @@ else()
 endif()
 
 install(TARGETS btop RUNTIME)
+install(FILES "README.md" "CHANGELOG.md" "LICENSE" DESTINATION "share/doc/btop")
 install(FILES "btop.desktop" DESTINATION "share/applications")
 install(FILES "Img/icon.png" DESTINATION "share/icons/hicolor/48x48/apps" RENAME "btop.png")
 install(FILES "Img/icon.svg" DESTINATION "share/icons/hicolor/scalable/apps" RENAME "btop.svg")
