@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include <array>
+#include <fcntl.h>
 #include <iostream>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <unistd.h>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -9,14 +14,122 @@
 #include "btop_tools.hpp"
 #include "btop_config.hpp"
 #include "freebsd/btop_zfs.hpp"
+#include "freebsd/btop_zfs_process.hpp"
 
 TEST(freebsd_zfs, dataset_oid_keeps_pool_name_in_one_argument) {
-	EXPECT_EQ(FreeBSD::Zfs::dataset_oid("tank"), "kstat.zfs.tank.dataset");
-	EXPECT_EQ(FreeBSD::Zfs::dataset_oid("pool;touch /tmp/pwned"),
-			  "kstat.zfs.pool;touch /tmp/pwned.dataset");
-	EXPECT_EQ(FreeBSD::Zfs::dataset_oid("$(touch /tmp/pwned)"),
-			  "kstat.zfs.$(touch /tmp/pwned).dataset");
-	EXPECT_EQ(FreeBSD::Zfs::dataset_oid("pool name"), "kstat.zfs.pool name.dataset");
+	EXPECT_STREQ(FreeBSD::Zfs::zpool_executable(false), "/sbin/zpool");
+	EXPECT_STREQ(FreeBSD::Zfs::zpool_executable(true), "/usr/local/sbin/zpool");
+	auto zpool_args = FreeBSD::Zfs::zpool_list_arguments();
+	ASSERT_EQ(zpool_args, (FreeBSD::Zfs::Arguments{"zpool", "list", "-H", "-o", "name"}));
+	auto zpool_argv = FreeBSD::Zfs::mutable_argv(zpool_args);
+	ASSERT_EQ(zpool_argv.size(), 6u);
+	for (size_t i = 0; i < zpool_args.size(); ++i) EXPECT_STREQ(zpool_argv[i], zpool_args[i].c_str());
+	EXPECT_EQ(zpool_argv.back(), nullptr);
+
+	for (const std::string pool : {"tank", "pool;touch /tmp/pwned", "$(touch /tmp/pwned)", "pool name"}) {
+		auto sysctl_args = FreeBSD::Zfs::sysctl_dataset_arguments(pool);
+		ASSERT_EQ(sysctl_args.size(), 2u);
+		EXPECT_EQ(sysctl_args[0], "sysctl");
+		EXPECT_EQ(sysctl_args[1], "kstat.zfs." + pool + ".dataset");
+		auto sysctl_argv = FreeBSD::Zfs::mutable_argv(sysctl_args);
+		ASSERT_EQ(sysctl_argv.size(), 3u);
+		EXPECT_STREQ(sysctl_argv[0], "sysctl");
+		EXPECT_STREQ(sysctl_argv[1], sysctl_args[1].c_str());
+		EXPECT_EQ(sysctl_argv[2], nullptr);
+	}
+}
+
+TEST(freebsd_zfs_process, executes_explicit_argv_without_shell_interpretation) {
+	char marker_template[] = "/tmp/btop-shell-injection-XXXXXX";
+	const int marker_fd = mkstemp(marker_template);
+	ASSERT_NE(marker_fd, -1);
+	close(marker_fd);
+	ASSERT_EQ(unlink(marker_template), 0);
+	const std::string pool_name = "$(touch " + std::string(marker_template) + "); pool";
+	auto arguments = FreeBSD::Zfs::Arguments{"printf", "%s", pool_name};
+	auto argv = FreeBSD::Zfs::mutable_argv(arguments);
+	EXPECT_EQ(FreeBSD::Zfs::Process::run_command("/usr/bin/printf", argv.data()), pool_name);
+	EXPECT_EQ(access(marker_template, F_OK), -1);
+}
+
+TEST(freebsd_zfs_process, captures_large_output_and_rejects_failed_commands) {
+	const auto count_open_descriptors = [] {
+		int count = 0;
+		for (int fd = 0; fd < 256; ++fd) {
+			if (fcntl(fd, F_GETFD) != -1) ++count;
+		}
+		return count;
+	};
+	const int descriptors_before = count_open_descriptors();
+	auto output_arguments = FreeBSD::Zfs::Arguments{"printf", "%01000000d", "0"};
+	auto output_argv = FreeBSD::Zfs::mutable_argv(output_arguments);
+	EXPECT_EQ(FreeBSD::Zfs::Process::run_command("/usr/bin/printf", output_argv.data()).size(), 1000000u);
+
+	auto missing_arguments = FreeBSD::Zfs::Arguments{"missing"};
+	auto missing_argv = FreeBSD::Zfs::mutable_argv(missing_arguments);
+	EXPECT_TRUE(FreeBSD::Zfs::Process::run_command("/definitely/not/a/btop-test-executable", missing_argv.data()).empty());
+
+	auto failure_arguments = FreeBSD::Zfs::Arguments{"false"};
+	auto failure_argv = FreeBSD::Zfs::mutable_argv(failure_arguments);
+	EXPECT_TRUE(FreeBSD::Zfs::Process::run_command("/usr/bin/false", failure_argv.data()).empty());
+	auto signal_arguments = FreeBSD::Zfs::Arguments{"sh", "-c", "kill -KILL $$"};
+	auto signal_argv = FreeBSD::Zfs::mutable_argv(signal_arguments);
+	EXPECT_TRUE(FreeBSD::Zfs::Process::run_command("/bin/sh", signal_argv.data()).empty());
+	EXPECT_EQ(count_open_descriptors(), descriptors_before);
+}
+
+TEST(freebsd_zfs_process, handles_closed_standard_descriptors) {
+	for (const bool close_stdin : {false, true}) {
+		int result_pipe[2];
+		ASSERT_EQ(pipe(result_pipe), 0);
+		const pid_t child = fork();
+		ASSERT_NE(child, -1);
+		if (child == 0) {
+			close(result_pipe[0]);
+			close(STDOUT_FILENO);
+			if (close_stdin) close(STDIN_FILENO);
+			auto arguments = FreeBSD::Zfs::Arguments{"printf", "%s", "ok"};
+			auto argv = FreeBSD::Zfs::mutable_argv(arguments);
+			const auto output = FreeBSD::Zfs::Process::run_command("/usr/bin/printf", argv.data());
+			const char result = output == "ok" ? '1' : '0';
+			(void)write(result_pipe[1], &result, 1);
+			_exit(0);
+		}
+		close(result_pipe[1]);
+		char result{};
+		ASSERT_EQ(read(result_pipe[0], &result, 1), 1);
+		close(result_pipe[0]);
+		int status{};
+		ASSERT_EQ(waitpid(child, &status, 0), child);
+		ASSERT_TRUE(WIFEXITED(status));
+		EXPECT_EQ(result, '1');
+	}
+}
+
+TEST(freebsd_zfs_process, reports_pipe_and_waitpid_failures) {
+	const pid_t pipe_failure_child = fork();
+	ASSERT_NE(pipe_failure_child, -1);
+	if (pipe_failure_child == 0) {
+		const rlimit no_descriptors{0, 0};
+		if (setrlimit(RLIMIT_NOFILE, &no_descriptors) != 0) _exit(2);
+		auto arguments = FreeBSD::Zfs::Arguments{"true"};
+		auto argv = FreeBSD::Zfs::mutable_argv(arguments);
+		_exit(FreeBSD::Zfs::Process::run_command("/usr/bin/true", argv.data()).empty() ? 0 : 1);
+	}
+	int status{};
+	ASSERT_EQ(waitpid(pipe_failure_child, &status, 0), pipe_failure_child);
+	ASSERT_TRUE(WIFEXITED(status));
+	EXPECT_EQ(WEXITSTATUS(status), 0);
+
+	struct sigaction ignore_sigchld{}, previous_sigchld{};
+	ignore_sigchld.sa_handler = SIG_IGN;
+	sigemptyset(&ignore_sigchld.sa_mask);
+	ASSERT_EQ(sigaction(SIGCHLD, &ignore_sigchld, &previous_sigchld), 0);
+	auto arguments = FreeBSD::Zfs::Arguments{"true"};
+	auto argv = FreeBSD::Zfs::mutable_argv(arguments);
+	const auto output = FreeBSD::Zfs::Process::run_command("/usr/bin/true", argv.data());
+	ASSERT_EQ(sigaction(SIGCHLD, &previous_sigchld, nullptr), 0);
+	EXPECT_TRUE(output.empty());
 }
 
 TEST(tools, string_split) {

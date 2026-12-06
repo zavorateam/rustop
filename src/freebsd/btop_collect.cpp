@@ -42,14 +42,11 @@ tab-size = 4
 #include <sys/mount.h>
 #include <sys/vmmeter.h>
 #include <sys/limits.h>
-#include <sys/wait.h>
 #include <vector>
 #include <vm/vm_param.h>
 #include <kvm.h>
 #include <paths.h>
 #include <fcntl.h>
-#include <spawn.h>
-#include <signal.h>
 #include <unistd.h>
 #include <devstat.h>
 
@@ -67,6 +64,7 @@ tab-size = 4
 #include <unordered_set>
 
 #include "btop_zfs.hpp"
+#include "btop_zfs_process.hpp"
 
 #include <fmt/format.h>
 
@@ -80,8 +78,6 @@ using std::ifstream, std::numeric_limits, std::streamsize, std::round, std::max,
 namespace fs = std::filesystem;
 namespace rng = std::ranges;
 using namespace Tools;
-
-extern char **environ;
 
 //? --------------------------------------------------- FUNCTIONS -----------------------------------------------------
 
@@ -119,116 +115,8 @@ namespace Mem {
 	double old_uptime;
 	std::vector<string> zpools;
 
-	class ScopedFd {
-		int fd;
-	public:
-		explicit ScopedFd(int fd) : fd(fd) {}
-		~ScopedFd() { reset(); }
-		ScopedFd(const ScopedFd&) = delete;
-		ScopedFd& operator=(const ScopedFd&) = delete;
-		int get() const { return fd; }
-		void reset() {
-			if (fd >= 0) {
-				close(fd);
-				fd = -1;
-			}
-		}
-	};
-
-	class ChildProcess {
-		pid_t pid;
-	public:
-		explicit ChildProcess(pid_t pid) : pid(pid) {}
-		~ChildProcess() {
-			if (pid > 0) {
-				kill(pid, SIGKILL);
-				int status{};
-				while (waitpid(pid, &status, 0) == -1 and errno == EINTR) {}
-			}
-		}
-		ChildProcess(const ChildProcess&) = delete;
-		ChildProcess& operator=(const ChildProcess&) = delete;
-		bool wait(int& status) {
-			pid_t result;
-			do result = waitpid(pid, &status, 0);
-			while (result == -1 and errno == EINTR);
-			if (result != pid) {
-				if (result == -1 and errno == ECHILD) pid = -1;
-				return false;
-			}
-			pid = -1;
-			return true;
-		}
-	};
-
-	// Execute system utilities with explicit arguments; untrusted values must
-	// never be interpreted by a shell.
 	string run_command(const char* executable, char* const argv[]) {
-		int pipefd[2];
-		if (pipe2(pipefd, O_CLOEXEC) == -1) return {};
-		ScopedFd read_pipe(pipefd[0]);
-		ScopedFd write_pipe(pipefd[1]);
-
-		posix_spawn_file_actions_t actions;
-		int error = posix_spawn_file_actions_init(&actions);
-		const bool actions_initialized = error == 0;
-		if (error != 0) {
-			Logger::debug("Could not initialize {} process: {}", executable, strerror(error));
-			return {};
-		}
-		error = posix_spawn_file_actions_adddup2(&actions, write_pipe.get(), STDOUT_FILENO);
-		if (error == 0) error = posix_spawn_file_actions_addclose(&actions, read_pipe.get());
-		if (error == 0) error = posix_spawn_file_actions_addclose(&actions, write_pipe.get());
-
-		posix_spawnattr_t attributes;
-		bool attributes_initialized = false;
-		if (error == 0) {
-			error = posix_spawnattr_init(&attributes);
-			attributes_initialized = error == 0;
-		}
-		if (error == 0) {
-			sigset_t child_signal_mask;
-			sigemptyset(&child_signal_mask);
-			error = posix_spawnattr_setsigmask(&attributes, &child_signal_mask);
-			if (error == 0) error = posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK);
-		}
-
-		pid_t pid{};
-		if (error == 0) error = posix_spawn(&pid, executable, &actions, &attributes, argv, environ);
-		if (attributes_initialized) posix_spawnattr_destroy(&attributes);
-		if (actions_initialized) posix_spawn_file_actions_destroy(&actions);
-		write_pipe.reset();
-		if (error != 0) {
-			Logger::debug("Could not run {}: {}", executable, strerror(error));
-			return {};
-		}
-		ChildProcess child(pid);
-
-		string output;
-		char buffer[4096];
-		ssize_t bytes;
-		int read_error = 0;
-		for (;;) {
-			bytes = read(read_pipe.get(), buffer, sizeof(buffer));
-			if (bytes > 0) output.append(buffer, static_cast<size_t>(bytes));
-			else if (bytes < 0 and errno == EINTR) continue;
-			else {
-				if (bytes < 0) read_error = errno;
-				break;
-			}
-		}
-		read_pipe.reset();
-
-		int status{};
-		if (not child.wait(status)) {
-			Logger::debug("Could not wait for {} process: {}", executable, strerror(errno));
-			return {};
-		}
-		if (read_error != 0 or not WIFEXITED(status) or WEXITSTATUS(status) != 0) {
-			Logger::debug("{} failed", executable);
-			return {};
-		}
-		return output;
+		return FreeBSD::Zfs::Process::run_command(executable, argv);
 	}
 
 	void get_zpools();
@@ -625,12 +513,10 @@ namespace Mem {
 	// find all zpools in the system. Do this only at startup.
 	void get_zpools() {
 		std::regex toReplace("\\.");
-		char* const argv[] = {
-			const_cast<char*>("zpool"), const_cast<char*>("list"),
-			const_cast<char*>("-H"), const_cast<char*>("-o"),
-			const_cast<char*>("name"), nullptr
-		};
-		std::istringstream pools(Mem::run_command("/sbin/zpool", argv));
+		auto arguments = FreeBSD::Zfs::zpool_list_arguments();
+		auto argv = FreeBSD::Zfs::mutable_argv(arguments);
+		const bool has_ports_zpool = access("/usr/local/sbin/zpool", X_OK) == 0;
+		std::istringstream pools(Mem::run_command(FreeBSD::Zfs::zpool_executable(has_ports_zpool), argv.data()));
 		string poolName;
 		while (std::getline(pools, poolName)) {
 			if (poolName.empty()) continue;
@@ -667,9 +553,9 @@ namespace Mem {
 
 		// this code is for ZFS mounts
 		for (const auto &poolName : Mem::zpools) {
-			const string oid = FreeBSD::Zfs::dataset_oid(poolName);
-			char* const argv[] = {const_cast<char*>("sysctl"), const_cast<char*>(oid.c_str()), nullptr};
-			const string sysCtl = Mem::run_command("/sbin/sysctl", argv);
+			auto arguments = FreeBSD::Zfs::sysctl_dataset_arguments(poolName);
+			auto argv = FreeBSD::Zfs::mutable_argv(arguments);
+			const string sysCtl = Mem::run_command("/sbin/sysctl", argv.data());
 			if (sysCtl.empty()) continue;
 
 			uint64_t nread = 0, nwritten = 0;
