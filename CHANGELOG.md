@@ -1,3 +1,17 @@
+## Unreleased
+
+### Added
+
+- Linux cgroup v2 CPU and memory limits, throttling pressure, and PSI telemetry.
+- A Rust-backed FreeBSD ZFS collector with bounded subprocess execution.
+- Cross-platform quality gates, sanitizer and coverage jobs, and terminal smoke tests.
+
+### Security and reliability
+
+- Sanitize process names and user-controlled fields before terminal rendering.
+- Bound terminal frame writes and enforce write deadlines under backpressure.
+- Harden FreeBSD ZFS command execution and subprocess cleanup.
+
 ## v1.4.8
 
 References | Description | Author(s)
