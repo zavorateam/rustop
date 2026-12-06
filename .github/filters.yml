@@ -1,4 +1,10 @@
 shared: &shared
+  - ".github/workflows/**"
+  - ".github/filters.yml"
+  - ".github/actionlint.yaml"
+  - "CMakeLists.txt"
+  - "Makefile"
+  - "cmake/**"
   - "include/**"
   - "src/*.cpp"
   - "src/*.hpp"
