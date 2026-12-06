@@ -288,9 +288,11 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" OR CMAKE_SYSTEM_NAME STREQUAL "Midni
       VERBATIM
     )
     add_custom_target(rustop_freebsd_zfs_build DEPENDS "${RUSTOP_ZFS_LIBRARY}")
-    add_dependencies(btop rustop_freebsd_zfs_build)
+    add_dependencies(libbtop rustop_freebsd_zfs_build)
     target_compile_definitions(libbtop PRIVATE RUSTOP_FREEBSD_ZFS)
-    target_link_libraries(btop PRIVATE "${RUSTOP_ZFS_LIBRARY}" m)
+    # Propagate the Rust FFI archive to every consumer of libbtop, including
+    # the unit-test executable as well as the production btop binary.
+    target_link_libraries(libbtop PUBLIC "${RUSTOP_ZFS_LIBRARY}" m)
   endif()
   if(BTOP_STATIC)
     find_package(elf REQUIRED)
