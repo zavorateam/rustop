@@ -127,10 +127,10 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 g++-14
+          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 g++
 
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=g++-14 -DBUILD_TESTING=ON -DBTOP_GPU=OFF -DBTOP_STRICT_WARNINGS=ON
+        run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=g++ -DBUILD_TESTING=ON -DBTOP_GPU=OFF -DBTOP_STRICT_WARNINGS=ON
 
       - name: Build and test
         run: |
