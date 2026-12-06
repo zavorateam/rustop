@@ -196,7 +196,7 @@ target_include_directories(libbtop SYSTEM PUBLIC include)
 # Enable pthreads
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
-target_link_libraries(libbtop Threads::Threads)
+target_link_libraries(libbtop PUBLIC Threads::Threads)
 
 # Enable GPU support
 if(LINUX AND BTOP_GPU)
@@ -224,10 +224,10 @@ if(LINUX AND BTOP_GPU)
 
     set(CMAKE_MODULE_PATH _CMAKE_MODULE_PATH)
 
-    target_link_libraries(libbtop ROCm)
+    target_link_libraries(libbtop PUBLIC ROCm)
   endif()
   if(NOT BTOP_STATIC)
-    target_link_libraries(libbtop ${CMAKE_DL_LIBS})
+    target_link_libraries(libbtop PUBLIC ${CMAKE_DL_LIBS})
   endif()
 endif()
 
@@ -237,7 +237,7 @@ if(BTOP_STATIC)
 endif()
 
 if(APPLE)
-  target_link_libraries(libbtop
+  target_link_libraries(libbtop PUBLIC
       $<LINK_LIBRARY:FRAMEWORK,CoreFoundation> $<LINK_LIBRARY:FRAMEWORK,IOKit>
   )
   if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64" AND BTOP_GPU)
@@ -245,7 +245,7 @@ if(APPLE)
 
     find_library(IOREPORT_LIB IOReport)
     if(IOREPORT_LIB)
-      target_link_libraries(libbtop ${IOREPORT_LIB})
+      target_link_libraries(libbtop PUBLIC ${IOREPORT_LIB})
     endif()
   endif()
 elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" OR CMAKE_SYSTEM_NAME STREQUAL "MidnightBSD")
@@ -267,7 +267,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" OR CMAKE_SYSTEM_NAME STREQUAL "Midni
 
   find_package(devstat REQUIRED)
   find_package(kvm REQUIRED)
-  target_link_libraries(libbtop devstat::devstat kvm::kvm)
+  target_link_libraries(libbtop PUBLIC devstat::devstat kvm::kvm)
 
   if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
     find_program(CARGO_EXECUTABLE cargo REQUIRED)
@@ -296,21 +296,21 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" OR CMAKE_SYSTEM_NAME STREQUAL "Midni
   endif()
   if(BTOP_STATIC)
     find_package(elf REQUIRED)
-    target_link_libraries(libbtop elf::elf)
+    target_link_libraries(libbtop PUBLIC elf::elf)
   endif()
 elseif(CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(libbtop PUBLIC -static-libstdc++)
   endif()
   find_package(kvm REQUIRED)
-  target_link_libraries(libbtop kvm::kvm)
+  target_link_libraries(libbtop PUBLIC kvm::kvm)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "NetBSD")
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(libbtop PUBLIC -static-libstdc++)
   endif()
   find_package(kvm REQUIRED)
   find_package(proplib REQUIRED)
-  target_link_libraries(libbtop kvm::kvm proplib::proplib)
+  target_link_libraries(libbtop PUBLIC kvm::kvm proplib::proplib)
 endif()
 
 # Check if lowdown is installed
