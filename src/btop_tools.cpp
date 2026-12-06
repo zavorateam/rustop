@@ -262,7 +262,7 @@ namespace Tools {
 			const auto written = ::write(fd, data.data() + offset, chunk_size);
 			if (written > 0) {
 				offset += static_cast<size_t>(written);
-				if (std::chrono::steady_clock::now() >= deadline and offset < data.size()) {
+				if (std::chrono::steady_clock::now() >= deadline) {
 					restore_flags();
 					return false;
 				}
