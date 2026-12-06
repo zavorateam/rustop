@@ -61,7 +61,7 @@ add_library(libbtop OBJECT
   src/btop_tools.cpp
 )
 
-target_link_libraries(btop libbtop)
+target_link_libraries(btop PRIVATE libbtop)
 
 if(BTOP_LTO)
   check_ipo_supported()
@@ -78,7 +78,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "NetBSD")
   target_sources(libbtop PRIVATE src/netbsd/btop_collect.cpp)
 elseif(LINUX)
-  target_sources(libbtop PRIVATE src/linux/btop_collect.cpp)
+  target_sources(libbtop PRIVATE src/linux/btop_collect.cpp src/linux/btop_cgroup.cpp)
   if(BTOP_GPU)
     add_subdirectory(src/linux/intel_gpu_top)
   endif()
@@ -268,6 +268,30 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" OR CMAKE_SYSTEM_NAME STREQUAL "Midni
   find_package(devstat REQUIRED)
   find_package(kvm REQUIRED)
   target_link_libraries(libbtop devstat::devstat kvm::kvm)
+
+  if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+    find_program(CARGO_EXECUTABLE cargo REQUIRED)
+    set(RUSTOP_CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo-target")
+    set(RUSTOP_ZFS_LIBRARY "${RUSTOP_CARGO_TARGET_DIR}/release/librustop_freebsd_zfs.a")
+
+    add_custom_command(
+      OUTPUT "${RUSTOP_ZFS_LIBRARY}"
+      COMMAND "${CMAKE_COMMAND}" -E env
+        "CARGO_TARGET_DIR=${RUSTOP_CARGO_TARGET_DIR}"
+        "${CARGO_EXECUTABLE}" build --locked --release --package rustop-freebsd-zfs
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+      DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.lock"
+        "${CMAKE_CURRENT_SOURCE_DIR}/crates/freebsd-zfs/Cargo.toml"
+        "${CMAKE_CURRENT_SOURCE_DIR}/crates/freebsd-zfs/src/lib.rs"
+      VERBATIM
+    )
+    add_custom_target(rustop_freebsd_zfs_build DEPENDS "${RUSTOP_ZFS_LIBRARY}")
+    add_dependencies(btop rustop_freebsd_zfs_build)
+    target_compile_definitions(libbtop PRIVATE RUSTOP_FREEBSD_ZFS)
+    target_link_libraries(btop PRIVATE "${RUSTOP_ZFS_LIBRARY}" m)
+  endif()
   if(BTOP_STATIC)
     find_package(elf REQUIRED)
     target_link_libraries(libbtop elf::elf)

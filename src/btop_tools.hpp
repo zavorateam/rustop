@@ -190,6 +190,10 @@ namespace Tools {
 	//* Replace ascii control characters with <replacement> in <str> and return new string
 	string replace_ascii_control(string str, const char replacement = ' ');
 
+	//* Write a complete frame without blocking indefinitely on a stalled terminal or pipe.
+	[[nodiscard]] auto write_all(int fd, std::string_view data,
+		std::chrono::milliseconds timeout = std::chrono::milliseconds(250)) noexcept -> bool;
+
 	//* Capitalize <str>
 	inline string capitalize(string str) {
 		str.at(0) = toupper(str.at(0));

@@ -482,9 +482,6 @@ namespace Runner {
 			//? Atomic lock used for blocking non thread-safe actions in main thread
 			auto lck = active.lock();
 
-			//? Set effective user if SUID bit is set
-			gain_priv powers{};
-
 			auto& conf = current_conf;
 
 			//! DEBUG stats
@@ -523,7 +520,10 @@ namespace Runner {
 				vector<Gpu::gpu_info> gpus;
 				if (gpu_in_cpu_panel or not gpu_panels.empty()) {
 					if (Global::debug) debug_timer("gpu", collect_begin);
-					gpus = Gpu::collect(conf.no_update);
+					gpus = [&] {
+						gain_priv powers{};
+						return Gpu::collect(conf.no_update);
+					}();
 					if (Global::debug) debug_timer("gpu", collect_done);
 				}
 				auto& gpus_ref = gpus;
@@ -535,7 +535,10 @@ namespace Runner {
 						if (Global::debug) debug_timer("cpu", collect_begin);
 
 						//? Start collect
-						auto cpu = Cpu::collect(conf.no_update);
+						auto cpu = [&] {
+							gain_priv powers{};
+							return Cpu::collect(conf.no_update);
+						}();
 
 						if (coreNum_reset) {
 							coreNum_reset = false;
@@ -589,7 +592,10 @@ namespace Runner {
 						if (Global::debug) debug_timer("mem", collect_begin);
 
 						//? Start collect
-						auto mem = Mem::collect(conf.no_update);
+						auto mem = [&] {
+							gain_priv powers{};
+							return Mem::collect(conf.no_update);
+						}();
 
 						if (Global::debug) debug_timer("mem", draw_begin);
 
@@ -609,7 +615,10 @@ namespace Runner {
 						if (Global::debug) debug_timer("net", collect_begin);
 
 						//? Start collect
-						auto net = Net::collect(conf.no_update);
+						auto net = [&] {
+							gain_priv powers{};
+							return Net::collect(conf.no_update);
+						}();
 
 						if (Global::debug) debug_timer("net", draw_begin);
 
@@ -629,7 +638,10 @@ namespace Runner {
 						if (Global::debug) debug_timer("proc", collect_begin);
 
 						//? Start collect
-						auto proc = Proc::collect(conf.no_update);
+						auto proc = [&] {
+							gain_priv powers{};
+							return Proc::collect(conf.no_update);
+						}();
 
 						if (Global::debug) debug_timer("proc", draw_begin);
 
@@ -716,12 +728,24 @@ namespace Runner {
 				}
 			}
 
-			//? If overlay isn't empty, print output without color and then print overlay on top
+			//? If overlay isn't empty, print output without color and then print overlay on top.
 			const bool term_sync = Config::getB("terminal_sync");
-			cout << (term_sync ? Term::sync_start : "") << (conf.overlay.empty()
-					? output
-					: (output.empty() ? "" : Fx::ub + Theme::c("inactive_fg") + Fx::uncolor(output)) + conf.overlay)
-				<< (term_sync ? Term::sync_end : "") << flush;
+			string frame = term_sync ? Term::sync_start : "";
+			if (conf.overlay.empty())
+				frame += output;
+			else if (not output.empty())
+				frame += Fx::ub + Theme::c("inactive_fg") + Fx::uncolor(output);
+			frame += conf.overlay;
+			if (term_sync)
+				frame += Term::sync_end;
+
+			if (not Tools::write_all(STDOUT_FILENO, frame)) {
+				Logger::warning("Terminal output stalled; stopping the renderer to avoid a blocked UI thread");
+				Global::exit_error_msg = "Terminal output stalled (250 ms write deadline exceeded).";
+				Global::thread_exception = true;
+				Input::interrupt();
+				stopping = true;
+			}
 		}
 		//* ----------------------------------------------- THREAD LOOP -----------------------------------------------
 		return {};
@@ -741,13 +765,16 @@ namespace Runner {
 		}
 		if (stopping or Global::resized) return;
 
-		if (box == "overlay") {
+		if (box == "overlay" or box == "clock") {
 			const bool term_sync = Config::getB("terminal_sync");
-			cout << (term_sync ? Term::sync_start : "") << Global::overlay << (term_sync ? Term::sync_end : "") << flush;
-		}
-		else if (box == "clock") {
-			const bool term_sync = Config::getB("terminal_sync");
-			cout << (term_sync ? Term::sync_start : "") << Global::clock << (term_sync ? Term::sync_end : "") << flush;
+			const auto& content = box == "overlay" ? Global::overlay : Global::clock;
+			string frame = term_sync ? Term::sync_start + content + Term::sync_end : content;
+			if (not Tools::write_all(STDOUT_FILENO, frame)) {
+				Logger::warning("Terminal output stalled while updating {}", box);
+				Global::exit_error_msg = "Terminal output stalled (250 ms write deadline exceeded).";
+				Global::thread_exception = true;
+				Input::interrupt();
+			}
 		}
 		else {
 			Config::unlock();

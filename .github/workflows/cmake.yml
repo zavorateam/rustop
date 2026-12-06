@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - main
+      - "work/**"
   pull_request: {}
 
 concurrency:
@@ -145,7 +146,7 @@ jobs:
           copyback: false
           envs: "CMAKE_BUILD_TYPE CMAKE_COLOR_DIAGNOSTICS CMAKE_GENERATOR"
           run: |
-            pkg install -y cmake git ninja python3
+            pkg install -y cmake git ninja rust python3
             cmake -B build -DBUILD_TESTING=ON -DBTOP_GPU=OFF
             cmake --build build --verbose
             ctest --test-dir build --output-on-failure

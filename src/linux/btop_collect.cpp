@@ -55,6 +55,7 @@ tab-size = 4
 #include "../btop_log.hpp"
 #include "../btop_shared.hpp"
 #include "../btop_tools.hpp"
+#include "btop_cgroup.hpp"
 
 #if defined(GPU_SUPPORT)
 	// Redefining C++ keywords fortunately has a warning in clang, however it's unavoidable here
@@ -389,26 +390,41 @@ namespace Shared {
 
 		Cpu::container_engine = detect_container();
 
-		//? Init for namespace Gpu
+		//? Initialize GPU providers only when a configured view needs GPU data.
 	#ifdef GPU_SUPPORT
-		auto shown_gpus = Config::getS("shown_gpus");
-		if (shown_gpus.contains("nvidia")) {
-		    Gpu::Nvml::init();
-		}
+		const auto requested_boxes = ssplit(Config::getS("shown_boxes"));
+		const bool cpu_box_requested = v_contains(requested_boxes, "cpu");
+		const bool gpu_box_requested = std::ranges::any_of(
+			requested_boxes, [](const auto& box) { return box.starts_with("gpu"); }
+		);
+		const bool gpu_graph_requested = cpu_box_requested && (
+			Config::getS("cpu_graph_lower").starts_with("gpu-")
+			|| Config::getS("cpu_graph_upper").starts_with("gpu-")
+		);
+		const auto& show_gpu_info = Config::getS("show_gpu_info");
+		const bool gpu_info_requested = cpu_box_requested && (
+			show_gpu_info == "On"
+			|| (show_gpu_info == "Auto" && Config::getB("gpu_poll"))
+		);
 
-		if (shown_gpus.contains("amd")) {
-			Gpu::Rsmi::init();
-			Gpu::Asysfs::init(); //? self-skips when rocm-smi already enumerated devices
-		}
+		if (gpu_box_requested || gpu_graph_requested || gpu_info_requested) {
+			const auto& shown_gpus = Config::getS("shown_gpus");
+			if (shown_gpus.contains("nvidia"))
+				Gpu::Nvml::init();
 
-		if (shown_gpus.contains("intel")) {
-			Gpu::Intel::init();
+			if (shown_gpus.contains("amd")) {
+				Gpu::Rsmi::init();
+				Gpu::Asysfs::init(); // Self-skips if ROCm SMI already enumerated devices.
+			}
+
+			if (shown_gpus.contains("intel"))
+				Gpu::Intel::init();
 		}
 
 		if (not Gpu::gpu_names.empty()) {
-			for (auto const& [key, _] : Gpu::gpus[0].gpu_percent)
+			for (const auto& [key, _] : Gpu::gpus[0].gpu_percent)
 				Cpu::available_fields.push_back(key);
-			for (auto const& [key, _] : Gpu::shared_gpu_percent)
+			for (const auto& [key, _] : Gpu::shared_gpu_percent)
 				Cpu::available_fields.push_back(key);
 
 			using namespace Gpu;
@@ -416,10 +432,11 @@ namespace Shared {
 			gpu_b_height_offsets.resize(gpus.size());
 			for (size_t i = 0; i < gpu_b_height_offsets.size(); ++i)
 				gpu_b_height_offsets[i] = gpus[i].supported_functions.gpu_utilization
-					   + gpus[i].supported_functions.pwr_usage
-					   + (gpus[i].supported_functions.encoder_utilization or gpus[i].supported_functions.decoder_utilization)
-					   + (gpus[i].supported_functions.mem_total or gpus[i].supported_functions.mem_used)
-						* (1 + 2*(gpus[i].supported_functions.mem_total and gpus[i].supported_functions.mem_used) + 2*gpus[i].supported_functions.mem_utilization);
+					+ gpus[i].supported_functions.pwr_usage
+					+ (gpus[i].supported_functions.encoder_utilization or gpus[i].supported_functions.decoder_utilization)
+					+ (gpus[i].supported_functions.mem_total or gpus[i].supported_functions.mem_used)
+						* (1 + 2 * (gpus[i].supported_functions.mem_total and gpus[i].supported_functions.mem_used)
+							+ 2 * gpus[i].supported_functions.mem_utilization);
 		}
 	#endif
 
@@ -1107,6 +1124,8 @@ namespace Cpu {
 
 		if (Config::getB("show_cpu_freq"))
 			cpuHz = get_cpuHz();
+
+		Cgroup::collect();
 
 		if (getloadavg(cpu.load_avg.data(), cpu.load_avg.size()) < 0) {
 			Logger::error("failed to get load averages");
