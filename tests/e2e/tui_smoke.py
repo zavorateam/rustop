@@ -143,7 +143,9 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
     interaction_at = 0.0
     saw_detail_view = False
     saw_signal_menu = False
+    saw_signal_hostile_label = False
     saw_renice_menu = False
+    saw_renice_hostile_label = False
     started = time.monotonic()
     deadline = started + 10
 
@@ -179,7 +181,15 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
             display_lower = display.lower()
             saw_detail_view = saw_detail_view or "command:" in display_lower
             saw_signal_menu = saw_signal_menu or "signals" in display_lower or "send signal:" in display_lower
+            saw_signal_hostile_label = saw_signal_hostile_label or any(
+                "send signal to pid" in line.lower() and "evil" in line.lower()
+                for line in screen.display
+            )
             saw_renice_menu = saw_renice_menu or "renice pid" in display_lower
+            saw_renice_hostile_label = saw_renice_hostile_label or any(
+                "renice pid" in line.lower() and "evil" in line.lower()
+                for line in screen.display
+            )
             elapsed = time.monotonic() - started
             has_cpu_panel = "cpu" in display_lower
             has_sanitized_process = "evil" in display_lower
@@ -248,6 +258,10 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
             raise RuntimeError("TUI did not render the signal chooser for the hostile process")
         if not saw_renice_menu:
             raise RuntimeError("TUI did not render the renice dialog for the hostile process")
+        if not saw_signal_hostile_label:
+            raise RuntimeError("Signal chooser did not show the sanitized hostile process label")
+        if not saw_renice_hostile_label:
+            raise RuntimeError("Renice dialog did not show the sanitized hostile process label")
         if OSC52 in raw:
             raise RuntimeError("OSC 52 clipboard sequence leaked into terminal output")
         if len(raw) < 256:
