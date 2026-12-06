@@ -202,16 +202,24 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
             saw_signal_chooser = saw_signal_chooser or (
                 "signals" in display_lower
                 and any(
-                    re.search(r"send signal to pid\s+\d+\s+\(evil", line, re.IGNORECASE)
+                    hostile_pid is not None
+                    and re.search(
+                        rf"send signal to pid\s+{hostile_pid}\s+\(evil",
+                        line,
+                        re.IGNORECASE,
+                    )
                     for line in screen.display
                 )
             )
             saw_signal_label = saw_signal_label or any(
-                "to pid:" in line.lower() and "evil" in line.lower()
+                hostile_pid is not None
+                and re.search(rf"to pid:\s*{hostile_pid}\s+\(evil", line, re.IGNORECASE)
+                and "send signal:" in display_lower
                 for line in screen.display
             )
             saw_renice_label = saw_renice_label or any(
-                "renice pid" in line.lower() and "evil" in line.lower()
+                hostile_pid is not None
+                and re.search(rf"renice pid\s+{hostile_pid}\s+\(evil", line, re.IGNORECASE)
                 for line in screen.display
             )
             elapsed = time.monotonic() - started
@@ -281,6 +289,8 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
             raise RuntimeError(f"TUI interaction sequence stopped at stage {interaction_stage}")
         if not saw_detail_view:
             raise RuntimeError("TUI did not render the detailed process view")
+        if not saw_signal_chooser:
+            raise RuntimeError("Signal chooser did not render the hostile process label")
         if not saw_signal_label:
             raise RuntimeError("Signal confirmation dialog did not render the hostile process label")
         if not saw_renice_label:

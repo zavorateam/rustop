@@ -221,6 +221,8 @@ TEST(tools, terminal_control_sequences_are_removed) {
 	EXPECT_EQ(Tools::replace_terminal_control(invalid_utf8), "before after");
 	EXPECT_EQ(Tools::replace_terminal_control(std::string("a\xE0\x80\x80" "b", 5)), "a   b");
 	EXPECT_EQ(Tools::replace_terminal_control(std::string("a\xF4\x90\x80\x80" "b", 6)), "a    b");
+	EXPECT_EQ(Tools::replace_terminal_control(std::string("a\xE2\x82" "Xb", 5)), "a  Xb");
+	EXPECT_EQ(Tools::replace_terminal_control(std::string("left\x1B(\xFF" "right", 12)), "leftright");
 
 	EXPECT_EQ(Tools::replace_terminal_control("safe\x1B[31m", '\n'), "safe");
 	for (int value = 0x80; value <= 0x9f; ++value) {

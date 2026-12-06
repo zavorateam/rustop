@@ -67,6 +67,8 @@ fn run_bounded(program: &str, args: &[&str]) -> Result<Vec<u8>, ()> {
 }
 
 fn terminate_process_group(child: &mut Child) {
+    // Call only before try_wait() has returned Some(status): that call reaps
+    // the group leader, after which its numeric PGID could eventually be reused.
     if let Ok(process_group) = i32::try_from(child.id()) {
         // The child is started in a dedicated process group, so this also
         // terminates descendants that inherited the captured stdout pipe.
@@ -142,27 +144,30 @@ fn run_bounded_with_timeout(
                 }
             };
             if !read_ok || bytes.len() > MAX_COMMAND_OUTPUT {
+                // The child has not been reaped yet: reader completion is the
+                // first point at which try_wait() is permitted in this loop.
                 terminate_process_group(&mut child);
                 return Err(());
             }
             output = Some(bytes);
         }
 
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if let Some(bytes) = output.take() {
+        // Do not reap the group leader while a reader may still be waiting on
+        // stdout inherited by a descendant. Keeping it unreaped anchors the
+        // process-group ID until a timeout can safely terminate that group.
+        if output.is_some() {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let bytes = output.take().ok_or(())?;
                     if status.success() && Instant::now() < deadline {
                         return Ok(bytes);
                     }
-                    terminate_process_group(&mut child);
                     return Err(());
                 }
-            }
-            Ok(None) => {}
-            Err(_) => {
-                terminate_process_group(&mut child);
-                join_reader_after_termination(reader.take());
-                return Err(());
+                Ok(None) => {}
+                // Another SIGCHLD reaper may own this child; without proof
+                // that the PGID is still anchored, signaling it is unsafe.
+                Err(_) => return Err(()),
             }
         }
 
@@ -600,10 +605,11 @@ pub unsafe extern "C" fn rustop_freebsd_zfs_collect(
 #[cfg(test)]
 mod tests {
     use super::{
-        DatasetStats, encode_pool_name, parse_dataset_stats, run_bounded_with_timeout,
-        rustop_terminal_sanitize, sanitize_terminal_text, valid_encoded_pool_name, valid_pool_name,
-        zpool_executable,
+        DatasetStats, SIGKILL, encode_pool_name, kill, parse_dataset_stats,
+        run_bounded_with_timeout, rustop_terminal_sanitize, sanitize_terminal_text,
+        valid_encoded_pool_name, valid_pool_name, zpool_executable,
     };
+    use std::thread;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -632,6 +638,9 @@ mod tests {
 
         let output = sanitize_terminal_text(b"a\xE0\x80\x80b\xF4\x90\x80\x80c", b' ');
         assert_eq!(String::from_utf8(output).unwrap(), "a   b    c");
+
+        let output = sanitize_terminal_text(b"left\x1B(\xFFright", b' ');
+        assert_eq!(String::from_utf8(output).unwrap(), "leftright");
     }
 
     #[test]
@@ -651,19 +660,25 @@ mod tests {
 
     #[test]
     fn ffi_rejects_invalid_utf8_and_small_output_buffers_without_partial_writes() {
-        let invalid = [b'a', 0xFF];
-        let mut destination = [0xAA; 8];
-        let result = unsafe {
-            rustop_terminal_sanitize(
-                invalid.as_ptr(),
-                invalid.len(),
-                b' ',
-                destination.as_mut_ptr(),
-                destination.len(),
-            )
-        };
-        assert_eq!(result, -2);
-        assert_eq!(destination, [0xAA; 8]);
+        for invalid in [
+            &[0xFF][..],
+            &[0xE0, 0x80, 0x80][..],
+            &[0xE2, 0x82][..],
+            &[0x80][..],
+        ] {
+            let mut destination = [0xAA; 8];
+            let result = unsafe {
+                rustop_terminal_sanitize(
+                    invalid.as_ptr(),
+                    invalid.len(),
+                    b' ',
+                    destination.as_mut_ptr(),
+                    destination.len(),
+                )
+            };
+            assert_eq!(result, -2);
+            assert_eq!(destination, [0xAA; 8]);
+        }
 
         let valid = b"safe\ntext";
         let mut small_destination = [0xBB; 4];
@@ -691,15 +706,50 @@ mod tests {
 
     #[test]
     fn terminates_descendants_that_keep_stdout_open_after_parent_exit() {
+        let pid_file =
+            std::env::temp_dir().join(format!("rustop-descendant-{}.pid", std::process::id()));
+        let pid_file = pid_file.to_string_lossy().into_owned();
+        let _ = std::fs::remove_file(&pid_file);
         let started = Instant::now();
         let result = run_bounded_with_timeout(
             "/bin/sh",
-            &["-c", "/bin/sleep 5 & exit 0"],
+            &[
+                "-c",
+                "/bin/sleep 5 & echo $! > \"$1\"; exit 0",
+                "sh",
+                &pid_file,
+            ],
             Duration::from_millis(75),
         );
 
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(1));
+
+        let descendant_pid = std::fs::read_to_string(&pid_file)
+            .expect("shell must record its background child's PID")
+            .trim()
+            .parse::<i32>()
+            .expect("background child PID must be numeric");
+        let reap_deadline = Instant::now() + Duration::from_secs(1);
+        let mut descendant_exists = true;
+        while Instant::now() < reap_deadline {
+            let result = unsafe { kill(descendant_pid, 0) };
+            if result == -1 && std::io::Error::last_os_error().raw_os_error() == Some(3) {
+                descendant_exists = false;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        if descendant_exists {
+            unsafe {
+                let _ = kill(descendant_pid, SIGKILL);
+            }
+        }
+        let _ = std::fs::remove_file(&pid_file);
+        assert!(
+            !descendant_exists,
+            "background child survived process-group cleanup"
+        );
     }
 
     #[test]
