@@ -354,7 +354,7 @@ namespace Draw {
 			return false;
 		else {
 			c_time = n_time;
-			const auto new_clock = replace_ascii_control(Tools::strf_time(clock_format));
+			const auto new_clock = replace_terminal_control(Tools::strf_time(clock_format));
 			if (not force and new_clock == clock_str) return false;
 			clock_str = new_clock;
 		}
@@ -382,7 +382,7 @@ namespace Draw {
 
 		}
 
-		clock_str = replace_ascii_control(clock_str);
+		clock_str = replace_terminal_control(clock_str);
 		clock_str = uresize(clock_str, std::max(10, width - 66 - (Term::width >= 100 and Config::getB("show_battery") and Cpu::has_battery ? 22 : 0)));
 		out.clear();
 
@@ -1841,7 +1841,7 @@ namespace Proc {
 
 				//? Draw structure of details box
 				const string pid_str = to_string(detailed.entry.pid);
-				const auto san_name = replace_ascii_control(detailed.entry.name);
+				const auto san_name = replace_terminal_control(detailed.entry.name);
 				out += Mv::to(y, x) + Theme::c("proc_box") + Symbols::div_left + Symbols::h_line + title_left + Theme::c("hi_fg") + Fx::b
 				+ (tty_mode ? "4" : Symbols::superscript.at(4)) + Theme::c("title") + "proc"
 					+ Fx::ub + title_right + Symbols::h_line * (width - 10) + Symbols::div_right
@@ -1898,7 +1898,7 @@ namespace Proc {
 				out += Mv::to(d_y + 5 + i++, d_x + 1) + l;
 
 				out += Theme::c("main_fg") + Fx::ub;
-				const auto san_cmd = replace_ascii_control(detailed.entry.cmd);
+				const auto san_cmd = replace_terminal_control(detailed.entry.cmd);
 				const int cmd_size = ulen(san_cmd, true);
 				for (int num_lines = min(3, (int)ceil((double)cmd_size / (d_width - 5))), i = 0; i < num_lines; i++) {
 					out += Mv::to(d_y + 5 + (num_lines == 1 ? 1 : i), d_x + 3)
@@ -2028,8 +2028,8 @@ namespace Proc {
 									+ cjust(detailed.elapsed, item_width);
 			if (item_fit >= 3) out += cjust(detailed.io_read, item_width);
 			if (item_fit >= 4) out += cjust(detailed.io_write, item_width);
-			if (item_fit >= 5) out += cjust(detailed.parent, item_width, true);
-			if (item_fit >= 6) out += cjust(detailed.entry.user, item_width, true);
+			if (item_fit >= 5) out += cjust(replace_terminal_control(detailed.parent), item_width, true);
+			if (item_fit >= 6) out += cjust(replace_terminal_control(detailed.entry.user), item_width, true);
 			if (item_fit >= 7) out += cjust(to_string(detailed.entry.threads), item_width);
 			if (item_fit >= 8) out += cjust(to_string(detailed.entry.p_nice), item_width);
 
@@ -2058,8 +2058,8 @@ namespace Proc {
 		int lc = 0;
 		for (int n=0; auto& p : plist) {
 			if (p.filtered or (proc_tree and p.tree_index == plist.size()) or n++ < start) continue;
-			const auto san_name = replace_ascii_control(p.name);
-			const auto san_user = replace_ascii_control(p.user);
+			const auto san_name = replace_terminal_control(p.name);
+			const auto san_user = replace_terminal_control(p.user);
 			bool is_selected = (lc + 1 == selected);
 			bool is_followed = followed_pid == (int)p.pid;
 			if (is_selected) {
@@ -2118,7 +2118,7 @@ namespace Proc {
 				}
 			}
 
-			const auto san_cmd = replace_ascii_control(p.cmd);
+			const auto san_cmd = replace_terminal_control(p.cmd);
 
 			if (not p_wide_cmd.contains(p.pid)) p_wide_cmd[p.pid] = ulen(san_cmd) != ulen(san_cmd, true);
 
@@ -2144,7 +2144,7 @@ namespace Proc {
 					string_view cmd;
 					if (width_left > 40) cmd = rtrim(san_cmd);
 					else {
-						short_cmd = replace_ascii_control(p.short_cmd);
+						short_cmd = replace_terminal_control(p.short_cmd);
 						cmd = string_view{short_cmd};
 					}
 					if (not cmd.empty() and cmd != san_name) {
@@ -2381,7 +2381,7 @@ namespace Draw {
 
 			box = createBox(x, y, width, height, Theme::c("cpu_box"), true, (cpu_bottom ? "" : "cpu"), (cpu_bottom ? "cpu" : ""), 1);
 
-			const auto custom = replace_ascii_control(Config::getS("custom_cpu_name"));
+			const auto custom = replace_terminal_control(Config::getS("custom_cpu_name"));
 			static const bool hasCpuHz = not Cpu::get_cpuHz().empty();
 		#ifdef __linux__
 			static const bool freq_range = Config::getS("freq_mode") == "range";
@@ -2389,7 +2389,7 @@ namespace Draw {
 			static const bool freq_range = false;
 		#endif
 			const string cpu_title = uresize(
-					replace_ascii_control(custom.empty() ? Cpu::cpuName : custom),
+					replace_terminal_control(custom.empty() ? Cpu::cpuName : custom),
 					b_width - (Config::getB("show_cpu_freq") and hasCpuHz ? (freq_range ? 24 : 14) : 5)
 			);
 			box += createBox(b_x, b_y, b_width, b_height, "", false, cpu_title);
@@ -2437,8 +2437,8 @@ namespace Draw {
 				b_x_vec[i] = x_vec[i] + width - b_width - 1;
 				b_y_vec[i] = y_vec[i] + ceil((double)(height - 2 - b_height_vec[i]) / 2) + 1;
 
-				string name = replace_ascii_control(Config::getS(std::string("custom_gpu_name") + (char)(shown_panels[i]+'0')));
-				if (name.empty()) name = replace_ascii_control(gpu_names[shown_panels[i]]);
+				string name = replace_terminal_control(Config::getS(std::string("custom_gpu_name") + (char)(shown_panels[i]+'0')));
+				if (name.empty()) name = replace_terminal_control(gpu_names[shown_panels[i]]);
 
 				box[i] += createBox(b_x_vec[i], b_y_vec[i], b_width, b_height_vec[i], "", false, name.substr(0, b_width-5));
 				b_height_vec[i] = height - 2;

@@ -32,6 +32,7 @@ TEST(tools, string_split) {
 	}
 }
 
+
 struct HumanizerCase {
 	bool base10_sizes;
 	std::string base10_bitrate;
@@ -184,20 +185,29 @@ INSTANTIATE_TEST_SUITE_P(
 
 
 TEST(tools, terminal_control_sequences_are_removed) {
-	EXPECT_EQ(Tools::replace_ascii_control("plain\x1B[31mred\x1B[0m!"), "plainred!");
-	EXPECT_EQ(Tools::replace_ascii_control("left\x1B]52;c;clipboard\a" "right"), "leftright");
-	EXPECT_EQ(Tools::replace_ascii_control("left\x1BP1;2|private-data\x1B\\" "right"), "leftright");
-	EXPECT_EQ(Tools::replace_ascii_control("left\xC2\x9B" "2Jright"), "leftright");
-	EXPECT_EQ(Tools::replace_ascii_control("left\xC2\x9D" "52;c;clipboard\xC2\x9C" "right"), "leftright");
-	EXPECT_EQ(Tools::replace_ascii_control("safe\xE2\x80\xAE" "hidden"), "safehidden");
-	EXPECT_EQ(Tools::replace_ascii_control("safe\ntext"), "safe text");
+	EXPECT_EQ(Tools::replace_terminal_control("plain\x1B[31mred\x1B[0m!"), "plainred!");
+	EXPECT_EQ(Tools::replace_terminal_control("left\x1B]52;c;clipboard\a" "right"), "leftright");
+	EXPECT_EQ(Tools::replace_terminal_control("left\x1BP1;2|private-data\x1B\\" "right"), "leftright");
+	EXPECT_EQ(Tools::replace_terminal_control("left\xC2\x9B" "2Jright"), "leftright");
+	EXPECT_EQ(Tools::replace_terminal_control("left\xC2\x9D" "52;c;clipboard\xC2\x9C" "right"), "leftright");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xE2\x80\xAE" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\ntext"), "safe text");
 
 	std::string invalid_utf8 = "before";
 	invalid_utf8.push_back(static_cast<char>(0xFF));
 	invalid_utf8 += "after";
-	EXPECT_EQ(Tools::replace_ascii_control(invalid_utf8), "before after");
+	EXPECT_EQ(Tools::replace_terminal_control(invalid_utf8), "before after");
 
-	EXPECT_EQ(Tools::replace_ascii_control("safe\x1B[31m", '\n'), "safe");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\x1B[31m", '\n'), "safe");
+	for (int value = 0x80; value <= 0x9f; ++value) {
+		std::string encoded{static_cast<char>(0xc2), static_cast<char>(value)};
+		const auto sanitized = Tools::replace_terminal_control(encoded);
+		if (value == 0x90 || value == 0x98 || value == 0x9b || value == 0x9c
+			|| value == 0x9d || value == 0x9e || value == 0x9f)
+			EXPECT_TRUE(sanitized.empty()) << value;
+		else
+			EXPECT_EQ(sanitized, " ") << value;
+	}
 }
 
 

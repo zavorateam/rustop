@@ -382,6 +382,9 @@ pub unsafe extern "C" fn rustop_terminal_sanitize(
             // The caller supplies a readable buffer of at least input_len bytes.
             unsafe { std::slice::from_raw_parts(input, input_len) }
         };
+        if std::str::from_utf8(input_bytes).is_err() {
+            return -2;
+        }
         let output = sanitize_terminal_text(input_bytes, replacement);
         copy_to_ffi_buffer(destination, capacity, &output)
     })

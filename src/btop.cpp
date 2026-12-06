@@ -1121,7 +1121,12 @@ static auto configure_tty_mode(std::optional<bool> force_tty) {
 
 	//? Print out box outlines
 	const bool term_sync = Config::getB("terminal_sync");
-	cout << (term_sync ? Term::sync_start : "") << Cpu::box << Mem::box << Net::box << Proc::box << (term_sync ? Term::sync_end : "") << flush;
+	const string initial_frame = (term_sync ? Term::sync_start : "")
+		+ Cpu::box + Mem::box + Net::box + Proc::box + (term_sync ? Term::sync_end : "");
+	if (not Tools::write_all(STDOUT_FILENO, initial_frame)) {
+		Global::exit_error_msg = "Terminal output stalled during initial frame (250 ms write deadline exceeded).";
+		clean_quit(1);
+	}
 
 
 	//? ------------------------------------------------ MAIN LOOP ----------------------------------------------------

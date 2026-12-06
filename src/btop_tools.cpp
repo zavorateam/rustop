@@ -249,6 +249,12 @@ namespace Tools {
 		const auto deadline = std::chrono::steady_clock::now() + timeout;
 		size_t offset = 0;
 		while (offset < data.size()) {
+			// Enforce a hard deadline even when writes keep succeeding partially
+			// or signals repeatedly interrupt the syscall/poll operation.
+			if (std::chrono::steady_clock::now() >= deadline) {
+				restore_flags();
+				return false;
+			}
 			const auto remaining = data.size() - offset;
 			const auto chunk_size = std::min(
 				remaining, static_cast<size_t>(std::numeric_limits<ssize_t>::max())
@@ -256,10 +262,19 @@ namespace Tools {
 			const auto written = ::write(fd, data.data() + offset, chunk_size);
 			if (written > 0) {
 				offset += static_cast<size_t>(written);
+				if (std::chrono::steady_clock::now() >= deadline and offset < data.size()) {
+					restore_flags();
+					return false;
+				}
 				continue;
 			}
-			if (written < 0 and errno == EINTR)
+			if (written < 0 and errno == EINTR) {
+				if (std::chrono::steady_clock::now() >= deadline) {
+					restore_flags();
+					return false;
+				}
 				continue;
+			}
 			if (written < 0 and (errno == EAGAIN or errno == EWOULDBLOCK)) {
 				const auto now = std::chrono::steady_clock::now();
 				if (now >= deadline) {
@@ -279,8 +294,13 @@ namespace Tools {
 					.revents = 0,
 				};
 				const int ready = poll(&descriptor, 1, poll_timeout);
-				if (ready < 0 and errno == EINTR)
+				if (ready < 0 and errno == EINTR) {
+					if (std::chrono::steady_clock::now() >= deadline) {
+						restore_flags();
+						return false;
+					}
 					continue;
+				}
 				if (ready <= 0 or (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
 					restore_flags();
 					return false;
@@ -296,9 +316,22 @@ namespace Tools {
 		return true;
 	}
 
-	string replace_ascii_control(string str, const char replacement) {
+	string replace_terminal_control(string str, const char replacement) {
 		if (str.empty())
 			return str;
+
+#ifdef RUSTOP_FREEBSD_ZFS
+		constexpr size_t max_rust_sanitize_input = 64 * 1024;
+		if (str.size() <= max_rust_sanitize_input) {
+			vector<unsigned char> output(str.size());
+			const auto result = rustop_terminal_sanitize(
+				reinterpret_cast<const unsigned char*>(str.data()), str.size(),
+				static_cast<unsigned char>(replacement), output.data(), output.size()
+			);
+			if (result >= 0 and static_cast<size_t>(result) <= output.size())
+				return string(reinterpret_cast<const char*>(output.data()), static_cast<size_t>(result));
+		}
+#endif
 
 		struct Decoded {
 			std::uint32_t codepoint;
