@@ -4,6 +4,7 @@
 
 use std::fmt::Write as _;
 use std::io::Read;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -117,8 +118,20 @@ fn run_bounded_with_timeout(
     }
 }
 
+fn zpool_executable(has_ports_install: bool) -> &'static str {
+    if has_ports_install {
+        "/usr/local/sbin/zpool"
+    } else {
+        "/sbin/zpool"
+    }
+}
+
 fn list_pools() -> Result<Vec<u8>, ()> {
-    let output = run_bounded("/sbin/zpool", &["list", "-H", "-o", "name"])?;
+    let has_ports_zpool = Path::new("/usr/local/sbin/zpool").is_file();
+    let output = run_bounded(
+        zpool_executable(has_ports_zpool),
+        &["list", "-H", "-o", "name"],
+    )?;
     let names = std::str::from_utf8(&output).map_err(|_| ())?;
     let mut encoded = String::with_capacity(names.len());
 
@@ -444,7 +457,7 @@ pub unsafe extern "C" fn rustop_freebsd_zfs_collect(
 mod tests {
     use super::{
         DatasetStats, encode_pool_name, parse_dataset_stats, run_bounded_with_timeout,
-        sanitize_terminal_text, valid_pool_name,
+        sanitize_terminal_text, valid_pool_name, zpool_executable,
     };
     use std::time::{Duration, Instant};
 
@@ -480,6 +493,12 @@ mod tests {
 
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn selects_base_or_ports_zpool_path() {
+        assert_eq!(zpool_executable(false), "/sbin/zpool");
+        assert_eq!(zpool_executable(true), "/usr/local/sbin/zpool");
     }
 
     #[test]
