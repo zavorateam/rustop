@@ -23,6 +23,7 @@ tab-size = 4
 #include <cstdint>
 #include <deque>
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -364,6 +365,9 @@ namespace Net {
 
 namespace Proc {
 	extern atomic<int> numpids;
+	extern std::mutex selected_identity_mutex;
+	extern pid_t selected_process_pid;
+	extern uint64_t selected_process_start_id;
 
 	extern string box;
 	extern int x, y, width, height, min_width, min_height;
@@ -384,6 +388,9 @@ namespace Proc {
 	//* Container for process information
 	struct proc_info {
 		size_t pid{};
+		// OS-native process birth token (Linux clock ticks; BSD/macOS microseconds).
+		uint64_t start_id{};
+		bool start_id_valid{};
 		string name{};          // defaults to ""
 		string cmd{};           // defaults to ""
 		string short_cmd{};     // defaults to ""
@@ -406,9 +413,46 @@ namespace Proc {
 		bool filtered{};
 	};
 
+	struct ProcessIdentity {
+		pid_t pid{};
+		uint64_t start_id{};
+	};
+
+	std::optional<uint64_t> read_start_id(pid_t pid);
+#if defined(__linux__)
+	bool parse_linux_start_id(std::string_view stat, uint64_t& start_id);
+#endif
+	std::optional<ProcessIdentity> cached_identity(pid_t pid);
+	int send_signal(const ProcessIdentity& identity, int signal);
+	int set_priority(const ProcessIdentity& identity, int priority);
+
+	inline void reset_identity_cache(proc_info& proc, uint64_t start_id, bool start_id_valid = true) {
+		proc.name.clear();
+		proc.cmd.clear();
+		proc.short_cmd.clear();
+		proc.user.clear();
+		proc.ppid = 0;
+		proc.threads = 0;
+		proc.name_offset = 0;
+		proc.prefix.clear();
+		proc.depth = 0;
+		proc.tree_index = 0;
+		proc.collapsed = false;
+		proc.filtered = false;
+		proc.mem = 0;
+		proc.cpu_p = proc.cpu_c = 0.0;
+		proc.cpu_t = proc.cpu_s = proc.death_time = 0;
+		proc.p_nice = 0;
+		proc.state = '0';
+		proc.start_id = start_id;
+		proc.start_id_valid = start_id_valid && start_id != 0;
+	}
+
 	//* Container for process info box
 	struct detail_container {
 		size_t last_pid{};
+		uint64_t last_start_id{};
+		bool last_start_id_valid{};
 		bool skip_smaps{};
 		proc_info entry;
 		string elapsed, parent, status, io_read, io_write, memory;
@@ -433,9 +477,6 @@ namespace Proc {
 		std::reference_wrapper<proc_info> entry;
 		vector<tree_proc> children;
 	};
-
-	//* Change priority (nice) of pid, returns true on success otherwise false
-	bool set_priority(pid_t pid, int priority);
 
 	//* Sort vector of proc_info's
 	void proc_sorter(vector<proc_info>& proc_vec, const string& sorting, bool reverse, bool tree = false);

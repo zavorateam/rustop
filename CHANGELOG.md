@@ -9,8 +9,13 @@
 ### Security and reliability
 
 - Sanitize process names and user-controlled fields before terminal rendering.
+- Strip invisible Unicode format controls that can spoof process labels.
+- Bind signal and renice actions to a captured process start identity to reject stale/reused PIDs.
+- Reset PID-keyed process and detail caches when the process start identity changes.
 - Bound terminal frame writes and enforce write deadlines under backpressure.
 - Harden FreeBSD ZFS command execution and subprocess cleanup.
+- Group FreeBSD ZFS kstat leaves by dataset identity rather than output ordering.
+- Guard signal-name lookup against out-of-range signal numbers.
 
 ## v1.4.8
 

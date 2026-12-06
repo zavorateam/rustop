@@ -3142,15 +3142,18 @@ namespace Proc {
 	//* Get detailed info for selected process
 	static void _collect_details(const size_t pid, const uint64_t uptime, vector<proc_info>& procs) {
 		fs::path pid_path = Shared::procPath / std::to_string(pid);
+		auto p_info = rng::find(procs, pid, &proc_info::pid);
+		if (p_info == procs.end()) return;
 
-		if (pid != detailed.last_pid) {
+		if (pid != detailed.last_pid || !detailed.last_start_id_valid || detailed.last_start_id != p_info->start_id) {
 			detailed = {};
 			detailed.last_pid = pid;
+			detailed.last_start_id = p_info->start_id;
+			detailed.last_start_id_valid = p_info->start_id_valid;
 			detailed.skip_smaps = not Config::getB("proc_info_smaps");
 		}
 
 		//? Copy proc_info for process from proc vector
-		auto p_info = rng::find(procs, pid, &proc_info::pid);
 		detailed.entry = *p_info;
 
 		//? Update cpu percent deque for process cpu graph
@@ -3355,9 +3358,19 @@ namespace Proc {
 					}
 					else continue;
 				}
-				else if (dead_procs.contains(pid)) continue;
-
 				auto& new_proc = *find_old;
+				// Read field 22 on every sample, before honoring the dead-process cache.
+				const auto start_id = Proc::read_start_id(static_cast<pid_t>(pid));
+				if (!start_id) {
+					found.pop_back();
+					continue;
+				}
+				if (!new_proc.start_id_valid || new_proc.start_id != *start_id) {
+					Proc::reset_identity_cache(new_proc, *start_id);
+					dead_procs.erase(pid);
+					no_cache = true;
+				}
+				else if (dead_procs.contains(pid)) continue;
 
 				//? Get program name, command and username
 				if (no_cache) {

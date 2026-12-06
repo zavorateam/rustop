@@ -1716,6 +1716,8 @@ namespace Proc {
 
 	string draw(const vector<proc_info>& plist, bool force_redraw, bool data_same) {
 		if (Runner::stopping) return "";
+		pid_t rendered_pid = 0;
+		uint64_t rendered_start_id = 0;
 		auto proc_tree = Config::getB("proc_tree");
 		bool show_detailed = (Config::getB("show_detailed") and cmp_equal(Proc::detailed.last_pid, Config::getI("detailed_pid")));
 		bool proc_gradient = (Config::getB("proc_gradient") and not Config::getB("lowcolor") and Theme::gradients.contains("proc"));
@@ -2066,6 +2068,8 @@ namespace Proc {
 				selected_pid = (int)p.pid;
 				selected_name = san_name;
 				selected_depth = p.depth;
+				rendered_pid = static_cast<pid_t>(p.pid);
+				rendered_start_id = (p.start_id_valid && p.state != 'X' ? p.start_id : 0);
 			}
 
 			//? Update graphs for processes with above 0.0% cpu usage, delete if below 0.1% 10x times
@@ -2256,6 +2260,15 @@ namespace Proc {
 		if (selected == 0 and selected_pid != 0) {
 			selected_pid = 0;
 			selected_name.clear();
+		}
+		if (selected == 0 && show_detailed && detailed.status != "Dead" && detailed.entry.start_id_valid) {
+			rendered_pid = static_cast<pid_t>(detailed.entry.pid);
+			rendered_start_id = detailed.entry.start_id;
+		}
+		{
+			std::lock_guard lock(selected_identity_mutex);
+			selected_process_pid = rendered_pid;
+			selected_process_start_id = rendered_start_id;
 		}
 		redraw = false;
 		return out + Fx::reset;

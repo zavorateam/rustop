@@ -262,7 +262,7 @@ namespace Config {
 								"#* Measure PCIe throughput on NVIDIA cards, may impact performance on certain cards."},
 		{"rsmi_measure_pcie_speeds",
 								"#* Measure PCIe throughput on AMD cards, may impact performance on certain cards."},
-		{"gpu_poll",			"\#* Allow automatic GPU telemetry polling without a visible GPU box. May wake discrete GPUs."},
+			{"gpu_poll",			"#* Allow automatic GPU telemetry polling without a visible GPU box. May wake discrete GPUs."},
 		{"gpu_mirror_graph",	"#* Horizontally mirror the GPU graph."},
 		{"shown_gpus",			"#* Set which GPU vendors to show. Available values are \"nvidia amd intel apple\""},
 		{"custom_gpu_name0",	"#* Custom gpu0 model name, empty string to disable."},

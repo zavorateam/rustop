@@ -51,6 +51,13 @@ If you are considering donating, please first consider donating to:
 
 ## News
 
+##### 6 December 2026
+
+Rustop fork release v1.5.0 adds Linux cgroup v2 CPU and memory limit reporting,
+throttling and PSI telemetry, a Rust-backed FreeBSD ZFS collector, hardened
+process/terminal handling, and expanded cross-platform quality gates. See the
+[release notes](CHANGELOG.md) and [latest release](https://github.com/zavorateam/rustop/releases/latest).
+
 ##### 22 September 2024
 
 Btop release v1.4.0
@@ -341,7 +348,7 @@ See [GPU compatibility](#gpu-compatibility) section for more about compiling wit
 
 **Binaries for Linux are statically compiled with musl and work on kernel releases 2.6.39 and newer**
 
-1. **Download btop-(VERSION)-(ARCH)-(PLATFORM).tbz from [latest release](https://github.com/zavorateam/rustop/releases/latest) and unpack to a new folder**
+1. **Prebuilt binaries:** Download a platform archive from the [latest release](https://github.com/zavorateam/rustop/releases/latest) when one is available. The fork does not yet publish packaged release archives; CI workflow artifacts are not release assets. Until then, build from source using the instructions below. See [release packaging](docs/RELEASING.md) for the planned artifact naming convention and supported Linux targets.
 
    **Notice! Use x86_64 for 64-bit x86 systems, i486 and i686 are 32-bit!**
 

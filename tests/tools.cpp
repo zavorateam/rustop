@@ -9,9 +9,12 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <cerrno>
+#include <unistd.h>
 
 #include "btop_tools.hpp"
 #include "btop_menu.hpp"
+#include "btop_shared.hpp"
 #include "btop_config.hpp"
 #ifdef __linux__
 	#include "linux/btop_cgroup.hpp"
@@ -250,6 +253,94 @@ TEST(menu, signal_name_lookup_rejects_out_of_range_signal_numbers) {
 	EXPECT_FALSE(Menu::signal_name(31).empty());
 	EXPECT_TRUE(Menu::signal_name(32).empty());
 	EXPECT_TRUE(Menu::signal_name(64).empty());
+}
+
+TEST(proc, process_actions_require_the_cached_process_start_identity) {
+	const auto start_id = Proc::read_start_id(getpid());
+	ASSERT_TRUE(start_id.has_value());
+	ASSERT_NE(*start_id, 0U);
+
+	{
+		std::lock_guard lock{Proc::selected_identity_mutex};
+		Proc::selected_process_pid = getpid();
+		Proc::selected_process_start_id = *start_id;
+	}
+	const auto identity = Proc::cached_identity(getpid());
+	ASSERT_TRUE(identity.has_value());
+	EXPECT_EQ(identity->start_id, *start_id);
+	EXPECT_FALSE(Proc::cached_identity(getpid() + 1).has_value());
+	const int signal_result = Proc::send_signal(*identity, 0);
+	EXPECT_TRUE(signal_result == 0 || signal_result == ENOSYS);
+
+	const Proc::ProcessIdentity stale_identity{getpid(), *start_id + 1};
+	EXPECT_EQ(Proc::send_signal(stale_identity, 0), ESTALE);
+	EXPECT_EQ(Proc::set_priority(stale_identity, 0), ESTALE);
+	const Proc::ProcessIdentity invalid_identity{getpid(), 0};
+	EXPECT_EQ(Proc::send_signal(invalid_identity, 0), ESTALE);
+	EXPECT_EQ(Proc::set_priority(invalid_identity, 0), ESTALE);
+
+	{
+		std::lock_guard lock{Proc::selected_identity_mutex};
+		Proc::selected_process_pid = 0;
+		Proc::selected_process_start_id = 0;
+	}
+}
+
+#ifdef __linux__
+TEST(proc, linux_stat_parser_handles_parentheses_and_rejects_malformed_tokens) {
+	uint64_t start_id{};
+	std::string prefix = "123 (worker ) with spaces) S";
+	for (int field = 1; field < 19; ++field) prefix += " " + std::to_string(field);
+	const std::string valid = prefix + " 424242";
+	ASSERT_TRUE(Proc::parse_linux_start_id(valid, start_id));
+	EXPECT_EQ(start_id, 424242U);
+
+	const std::string zero = prefix + " 0";
+	EXPECT_FALSE(Proc::parse_linux_start_id(zero, start_id));
+	const std::string truncated = prefix;
+	EXPECT_FALSE(Proc::parse_linux_start_id(truncated, start_id));
+	const std::string missing_close = "123 (worker S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 424242";
+	EXPECT_FALSE(Proc::parse_linux_start_id(missing_close, start_id));
+}
+#endif
+
+TEST(proc, reset_identity_cache_discards_pid_keyed_metadata) {
+	Proc::proc_info process{};
+	process.pid = 123;
+	process.name = "old process";
+	process.cmd = "old command";
+	process.user = "old user";
+	process.prefix = "tree prefix";
+	process.start_id = 1;
+	process.start_id_valid = true;
+	process.cpu_s = 2;
+	process.cpu_t = 3;
+	process.death_time = 4;
+	process.depth = 5;
+	process.tree_index = 6;
+	process.collapsed = true;
+	process.filtered = true;
+
+	Proc::reset_identity_cache(process, 99);
+
+	EXPECT_EQ(process.pid, 123U);
+	EXPECT_TRUE(process.name.empty());
+	EXPECT_TRUE(process.cmd.empty());
+	EXPECT_TRUE(process.user.empty());
+	EXPECT_TRUE(process.prefix.empty());
+	EXPECT_EQ(process.start_id, 99U);
+	EXPECT_TRUE(process.start_id_valid);
+	EXPECT_EQ(process.cpu_s, 0U);
+	EXPECT_EQ(process.cpu_t, 0U);
+	EXPECT_EQ(process.death_time, 0U);
+	EXPECT_EQ(process.depth, 0U);
+	EXPECT_EQ(process.tree_index, 0U);
+	EXPECT_FALSE(process.collapsed);
+	EXPECT_FALSE(process.filtered);
+
+	Proc::reset_identity_cache(process, 0, false);
+	EXPECT_EQ(process.start_id, 0U);
+	EXPECT_FALSE(process.start_id_valid);
 }
 
 

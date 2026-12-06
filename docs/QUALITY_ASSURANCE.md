@@ -11,6 +11,7 @@ system or ABI.
 | Native build and unit tests | C++23 build, GoogleTest, CLI smoke tests | Linux, macOS, FreeBSD |
 | Terminal lifecycle smoke test | Starts btop in a real pseudo-terminal, checks rendered CPU panel and alternate-screen/cursor setup/restoration, exits with `q`, samples peak RSS and enforces a generous 512 MiB ceiling | Linux, macOS, FreeBSD when Python 3 is available |
 | Hostile process-name TUI test | Sets a process comm field containing an OSC 52 introducer, checks sanitized list/detail, signal chooser/confirmation and renice labels, and asserts no OSC 52 sequence reaches the PTY stream | Linux graphical E2E job |
+| Process-action identity guard | Captures process start identity, detects PID reuse in cached process records, and revalidates before signal/renice actions; Linux signals use pidfd where supported | Linux, FreeBSD, OpenBSD, NetBSD, macOS |
 | Cross-architecture builds | Compile compatibility across the existing musl target matrix | Linux cross toolchains |
 | Compiler diagnostics | Baseline warnings plus optional conversion/sign/shadow diagnostics | Native Linux GCC quality job; all platform builds retain `-Wall -Wextra -Wpedantic` |
 | Address/undefined behavior sanitizers | AddressSanitizer, LeakSanitizer where supported, UndefinedBehaviorSanitizer | Linux Clang and macOS matrix |
@@ -98,6 +99,13 @@ be inferred away from a green CI badge.
   views, and verifies the raw PTY stream contains no OSC 52 clipboard sequence.
   It is not a screenshot/golden-render test and does not validate
   every widget, locale, terminal emulator or process-list rendering path.
+- Process signals are tied to the captured process identity with pidfd-backed
+  signaling on supported Linux kernels. Linux builds/kernels without
+  pidfd_send_signal support fail closed rather than falling back to a
+  PID-only signal. BSD/macOS signal APIs and setpriority(2) accept numeric PIDs
+  only, so their preflight identity checks narrow but cannot eliminate the
+  check-to-syscall race. Renice therefore remains best-effort under extreme PID
+  churn on every platform.
 - Real ZFS/SUID integration and complete interactive renderer coverage require
   dedicated fixtures/privileges and remain separate follow-up work.
 
