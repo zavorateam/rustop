@@ -139,6 +139,11 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
     stream = pyte.Stream(screen)
     sent_quit = False
     snapshot_written = False
+    interaction_stage = 0
+    interaction_at = 0.0
+    saw_detail_view = False
+    saw_signal_menu = False
+    saw_renice_menu = False
     started = time.monotonic()
     deadline = started + 10
 
@@ -172,19 +177,51 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
 
             display = "\n".join(screen.display)
             display_lower = display.lower()
+            saw_detail_view = saw_detail_view or "command:" in display_lower
+            saw_signal_menu = saw_signal_menu or "signals" in display_lower or "send signal:" in display_lower
+            saw_renice_menu = saw_renice_menu or "renice pid" in display_lower
             elapsed = time.monotonic() - started
             has_cpu_panel = "cpu" in display_lower
             has_sanitized_process = "evil" in display_lower
             if not snapshot_written and elapsed >= 1.0 and has_cpu_panel and has_sanitized_process:
                 write_svg(screen, artifact)
                 snapshot_written = True
-            if not sent_quit and (snapshot_written or elapsed >= 7.0):
-                if not snapshot_written:
-                    raise RuntimeError(
-                        "TUI did not render both the CPU panel and the sanitized hostile process name"
-                    )
-                os.write(master, b"q")
-                sent_quit = True
+            if not snapshot_written and elapsed >= 7.0:
+                raise RuntimeError(
+                    "TUI did not render both the CPU panel and the sanitized hostile process name"
+                )
+
+            # Exercise the same terminal render sinks that previously bypassed
+            # sanitization: detailed view, signal chooser and renice dialog.
+            if snapshot_written and not sent_quit:
+                now = time.monotonic()
+                if interaction_stage == 0:
+                    os.write(master, b"\x1b[B")  # Select the hostile process.
+                    interaction_stage = 1
+                    interaction_at = now
+                elif now - interaction_at >= 0.35 and interaction_stage == 1:
+                    os.write(master, b"\r")  # Open detailed process view.
+                    interaction_stage = 2
+                    interaction_at = now
+                elif now - interaction_at >= 0.45 and interaction_stage == 2:
+                    os.write(master, b"s")  # Open signal chooser with process name.
+                    interaction_stage = 3
+                    interaction_at = now
+                elif now - interaction_at >= 0.45 and interaction_stage == 3:
+                    os.write(master, b"\x1b")  # Close signal chooser.
+                    interaction_stage = 4
+                    interaction_at = now
+                elif now - interaction_at >= 0.3 and interaction_stage == 4:
+                    os.write(master, b"N")  # Open renice dialog with process name.
+                    interaction_stage = 5
+                    interaction_at = now
+                elif now - interaction_at >= 0.45 and interaction_stage == 5:
+                    os.write(master, b"\x1b")  # Close renice dialog.
+                    interaction_stage = 6
+                    interaction_at = now
+                elif now - interaction_at >= 0.3 and interaction_stage == 6:
+                    os.write(master, b"q")
+                    sent_quit = True
 
         if process.poll() is None:
             if not sent_quit:
@@ -203,6 +240,14 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
             raise RuntimeError(f"TUI exited with status {process.returncode}")
         if not snapshot_written:
             raise RuntimeError("TUI produced no renderable screen; screenshot was not created")
+        if interaction_stage < 6:
+            raise RuntimeError(f"TUI interaction sequence stopped at stage {interaction_stage}")
+        if not saw_detail_view:
+            raise RuntimeError("TUI did not render the detailed process view")
+        if not saw_signal_menu:
+            raise RuntimeError("TUI did not render the signal chooser for the hostile process")
+        if not saw_renice_menu:
+            raise RuntimeError("TUI did not render the renice dialog for the hostile process")
         if OSC52 in raw:
             raise RuntimeError("OSC 52 clipboard sequence leaked into terminal output")
         if len(raw) < 256:
