@@ -1,5 +1,7 @@
 #* Btop++ makefile
 
+.DEFAULT_GOAL := all
+
 MAKEFILE_VERSION = 1.6
 
 E = \033[
@@ -173,7 +175,14 @@ else ifeq ($(PLATFORM_LC),$(filter $(PLATFORM_LC),freebsd midnightbsd))
  	ifeq ($(CXX_IS_CLANG),false)
 		override ADDFLAGS += -lstdc++ -Wl,rpath=/usr/local/lib/gcc$(CXX_VERSION_MAJOR)
 	endif
-	export MAKE = gmake
+ifeq ($(PLATFORM_LC),freebsd)
+export MAKE = gmake
+override CXXFLAGS += -DRUSTOP_FREEBSD_ZFS
+RUSTOP_ZFS_LIB := target/release/librustop_freebsd_zfs.a
+RUSTOP_ZFS_SOURCES := Cargo.toml Cargo.lock crates/freebsd-zfs/Cargo.toml crates/freebsd-zfs/src/lib.rs
+$(RUSTOP_ZFS_LIB): $(RUSTOP_ZFS_SOURCES)
+	cargo build --locked --release -p rustop-freebsd-zfs
+endif
 else ifeq ($(PLATFORM_LC),macos)
 	PLATFORM_DIR := osx
 	THREADS	:= $(shell sysctl -n hw.ncpu || echo 1)
@@ -183,16 +192,16 @@ else ifeq ($(PLATFORM_LC),macos)
 	  override ADDFLAGS += -lIOReport
 	endif
 else ifeq ($(PLATFORM_LC),openbsd)
+export MAKE = gmake
 	PLATFORM_DIR := openbsd
 	THREADS	:= $(shell sysctl -n hw.ncpu || echo 1)
 	override ADDFLAGS += -lkvm -static-libstdc++
-	export MAKE = gmake
 	SU_GROUP := wheel
 else ifeq ($(PLATFORM_LC),netbsd)
+export MAKE = gmake
 	PLATFORM_DIR := netbsd
 	THREADS	:= $(shell sysctl -n hw.ncpu || echo 1)
 	override ADDFLAGS += -lkvm -lprop
-	export MAKE = gmake
 	SU_GROUP := wheel
 else
 $(error $(call red_i,ERROR: $(WHITE)Unsupported platform ($(PLATFORM))))
@@ -367,7 +376,7 @@ install:
 	@chmod 755 $(DESTDIR)$(PREFIX)/bin/btop
 	@$(call green,Installing doc to: $(WHITE)$(DESTDIR)$(PREFIX)/share/doc/btop)
 	@mkdir -p $(DESTDIR)$(PREFIX)/share/doc/btop
-	@cp -p README.md $(DESTDIR)$(PREFIX)/share/doc/btop
+	@cp -p README.md CHANGELOG.md LICENSE $(DESTDIR)$(PREFIX)/share/doc/btop
 	@mkdir -p $(DESTDIR)$(PREFIX)/share/btop
 	@$(call green,Installing themes to: $(WHITE)$(DESTDIR)$(PREFIX)/share/btop/themes)
 	@cp -pr themes $(DESTDIR)$(PREFIX)/share/btop
@@ -398,7 +407,7 @@ setuid:
 setcap:
 	@$(call white,File: $(DESTDIR)$(PREFIX)/bin/btop)
 	@$(call green,Setting capabilities,...)
-	@setcap "cap_perfmon=+ep cap_dac_read_search=+ep" $(DESTDIR)$(PREFIX)/bin/btop
+	@setcap "cap_perfmon=+ep" $(DESTDIR)$(PREFIX)/bin/btop
 
 # With 'rm -v' user will see what files (if any) got removed
 uninstall:
@@ -406,6 +415,9 @@ uninstall:
 	@rm -rfv $(DESTDIR)$(PREFIX)/bin/btop
 	@$(call red,Removing: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/btop)
 	@rm -rfv $(DESTDIR)$(PREFIX)/share/btop
+	@$(call red,Removing documentation: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/doc/btop)
+	@rm -fv $(DESTDIR)$(PREFIX)/share/doc/btop/README.md $(DESTDIR)$(PREFIX)/share/doc/btop/CHANGELOG.md $(DESTDIR)$(PREFIX)/share/doc/btop/LICENSE
+	@rmdir $(DESTDIR)$(PREFIX)/share/doc/btop 2>/dev/null || true
 	@$(call red,Removing: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/applications/btop.desktop)
 	@rm -rfv $(DESTDIR)$(PREFIX)/share/applications/btop.desktop
 	@$(call red,Removing: ,$(WHITE)$(DESTDIR)$(PREFIX)/share/icons/hicolor/48x48/apps/btop.png)
@@ -451,7 +463,7 @@ endif
 
 #? Link
 .ONESHELL:
-btop: $(OBJECTS) | rocm_smi directories
+btop: $(OBJECTS) $(RUSTOP_ZFS_LIB) | rocm_smi directories
 	@sleep 0.2 2>/dev/null || true
 	@TSTAMP=$$(date +%s 2>/dev/null || echo "0")
 	@$(QUIET) || $(call green,Linking and optimizing binary,...,\n)

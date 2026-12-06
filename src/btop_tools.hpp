@@ -187,8 +187,12 @@ namespace Tools {
 	//* Replace <from> in <str> with <to> and return new string
 	string s_replace(const string& str, const string& from, const string& to);
 
-	//* Replace ascii control characters with <replacement> in <str> and return new string
-	string replace_ascii_control(string str, const char replacement = ' ');
+	//* Replace terminal control characters with <replacement> in <str> and return new string
+	string replace_terminal_control(string str, const char replacement = ' ');
+
+	//* Write a complete frame without blocking indefinitely on a stalled terminal or pipe.
+	[[nodiscard]] auto write_all(int fd, std::string_view data,
+		std::chrono::milliseconds timeout = std::chrono::milliseconds(250)) noexcept -> bool;
 
 	//* Capitalize <str>
 	inline string capitalize(string str) {

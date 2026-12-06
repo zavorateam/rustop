@@ -37,6 +37,7 @@ namespace Menu {
 	extern string output;
 	extern int signalToSend;
 	extern bool redraw;
+	std::string_view signal_name(int signal) noexcept;
 
 	//? line, col, height, width
 	extern std::unordered_map<string, Input::Mouse_loc> mouse_mappings;

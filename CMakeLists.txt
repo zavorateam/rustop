@@ -30,6 +30,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(BTOP_STATIC "Link btop statically" OFF)
 option(BTOP_GPU "Enable GPU support" ON)
+option(BTOP_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(BTOP_ENABLE_COVERAGE "Enable compiler coverage instrumentation" OFF)
+option(BTOP_STRICT_WARNINGS "Enable additional strict compiler diagnostics" OFF)
 cmake_dependent_option(BTOP_RSMI_STATIC "Link statically to ROCm SMI" OFF "BTOP_GPU" OFF)
 
 # Enable LTO in release builds by default
@@ -58,7 +61,7 @@ add_library(libbtop OBJECT
   src/btop_tools.cpp
 )
 
-target_link_libraries(btop libbtop)
+target_link_libraries(btop PRIVATE libbtop)
 
 if(BTOP_LTO)
   check_ipo_supported()
@@ -75,7 +78,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "NetBSD")
   target_sources(libbtop PRIVATE src/netbsd/btop_collect.cpp)
 elseif(LINUX)
-  target_sources(libbtop PRIVATE src/linux/btop_collect.cpp)
+  target_sources(libbtop PRIVATE src/linux/btop_collect.cpp src/linux/btop_cgroup.cpp)
   if(BTOP_GPU)
     add_subdirectory(src/linux/intel_gpu_top)
   endif()
@@ -133,6 +136,41 @@ endif()
 
 target_compile_options(libbtop PUBLIC -Wall -Wextra -Wpedantic)
 
+if(BTOP_STRICT_WARNINGS)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(libbtop PUBLIC
+      -Wconversion
+      -Wsign-conversion
+      -Wshadow
+      -Wformat=2
+      -Wundef
+      -Werror=return-type
+      -Werror=uninitialized
+    )
+  endif()
+endif()
+
+if(BTOP_ENABLE_SANITIZERS)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT MSVC)
+    target_compile_options(libbtop PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(btop PRIVATE -fsanitize=address,undefined)
+  else()
+    message(FATAL_ERROR "BTOP_ENABLE_SANITIZERS requires a Clang or GCC toolchain")
+  endif()
+endif()
+
+if(BTOP_ENABLE_COVERAGE)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(libbtop PUBLIC --coverage -O0 -g)
+    target_link_options(btop PRIVATE --coverage)
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(libbtop PUBLIC -fprofile-instr-generate -fcoverage-mapping -O0 -g)
+    target_link_options(btop PRIVATE -fprofile-instr-generate -fcoverage-mapping)
+  else()
+    message(FATAL_ERROR "BTOP_ENABLE_COVERAGE requires a Clang or GCC toolchain")
+  endif()
+endif()
+
 include(CheckCXXCompilerFlag)
 
 if(NOT APPLE)
@@ -158,7 +196,7 @@ target_include_directories(libbtop SYSTEM PUBLIC include)
 # Enable pthreads
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
-target_link_libraries(libbtop Threads::Threads)
+target_link_libraries(libbtop PUBLIC Threads::Threads)
 
 # Enable GPU support
 if(LINUX AND BTOP_GPU)
@@ -186,10 +224,10 @@ if(LINUX AND BTOP_GPU)
 
     set(CMAKE_MODULE_PATH _CMAKE_MODULE_PATH)
 
-    target_link_libraries(libbtop ROCm)
+    target_link_libraries(libbtop PUBLIC ROCm)
   endif()
   if(NOT BTOP_STATIC)
-    target_link_libraries(libbtop ${CMAKE_DL_LIBS})
+    target_link_libraries(libbtop PUBLIC ${CMAKE_DL_LIBS})
   endif()
 endif()
 
@@ -199,7 +237,7 @@ if(BTOP_STATIC)
 endif()
 
 if(APPLE)
-  target_link_libraries(libbtop
+  target_link_libraries(libbtop PUBLIC
       $<LINK_LIBRARY:FRAMEWORK,CoreFoundation> $<LINK_LIBRARY:FRAMEWORK,IOKit>
   )
   if(CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64" AND BTOP_GPU)
@@ -207,7 +245,7 @@ if(APPLE)
 
     find_library(IOREPORT_LIB IOReport)
     if(IOREPORT_LIB)
-      target_link_libraries(libbtop ${IOREPORT_LIB})
+      target_link_libraries(libbtop PUBLIC ${IOREPORT_LIB})
     endif()
   endif()
 elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" OR CMAKE_SYSTEM_NAME STREQUAL "MidnightBSD")
@@ -229,24 +267,50 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" OR CMAKE_SYSTEM_NAME STREQUAL "Midni
 
   find_package(devstat REQUIRED)
   find_package(kvm REQUIRED)
-  target_link_libraries(libbtop devstat::devstat kvm::kvm)
+  target_link_libraries(libbtop PUBLIC devstat::devstat kvm::kvm)
+
+  if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+    find_program(CARGO_EXECUTABLE cargo REQUIRED)
+    set(RUSTOP_CARGO_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cargo-target")
+    set(RUSTOP_ZFS_LIBRARY "${RUSTOP_CARGO_TARGET_DIR}/release/librustop_freebsd_zfs.a")
+
+    add_custom_command(
+      OUTPUT "${RUSTOP_ZFS_LIBRARY}"
+      COMMAND "${CMAKE_COMMAND}" -E env
+        "CARGO_TARGET_DIR=${RUSTOP_CARGO_TARGET_DIR}"
+        "${CARGO_EXECUTABLE}" build --locked --release --package rustop-freebsd-zfs
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+      DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.lock"
+        "${CMAKE_CURRENT_SOURCE_DIR}/crates/freebsd-zfs/Cargo.toml"
+        "${CMAKE_CURRENT_SOURCE_DIR}/crates/freebsd-zfs/src/lib.rs"
+      VERBATIM
+    )
+    add_custom_target(rustop_freebsd_zfs_build DEPENDS "${RUSTOP_ZFS_LIBRARY}")
+    add_dependencies(libbtop rustop_freebsd_zfs_build)
+    target_compile_definitions(libbtop PRIVATE RUSTOP_FREEBSD_ZFS)
+    # Propagate the Rust FFI archive to every consumer of libbtop, including
+    # the unit-test executable as well as the production btop binary.
+    target_link_libraries(libbtop PUBLIC "${RUSTOP_ZFS_LIBRARY}" m)
+  endif()
   if(BTOP_STATIC)
     find_package(elf REQUIRED)
-    target_link_libraries(libbtop elf::elf)
+    target_link_libraries(libbtop PUBLIC elf::elf)
   endif()
 elseif(CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(libbtop PUBLIC -static-libstdc++)
   endif()
   find_package(kvm REQUIRED)
-  target_link_libraries(libbtop kvm::kvm)
+  target_link_libraries(libbtop PUBLIC kvm::kvm)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "NetBSD")
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(libbtop PUBLIC -static-libstdc++)
   endif()
   find_package(kvm REQUIRED)
   find_package(proplib REQUIRED)
-  target_link_libraries(libbtop kvm::kvm proplib::proplib)
+  target_link_libraries(libbtop PUBLIC kvm::kvm proplib::proplib)
 endif()
 
 # Check if lowdown is installed
@@ -268,6 +332,7 @@ else()
 endif()
 
 install(TARGETS btop RUNTIME)
+install(FILES "README.md" "CHANGELOG.md" "LICENSE" DESTINATION "share/doc/btop")
 install(FILES "btop.desktop" DESTINATION "share/applications")
 install(FILES "Img/icon.png" DESTINATION "share/icons/hicolor/48x48/apps" RENAME "btop.png")
 install(FILES "Img/icon.svg" DESTINATION "share/icons/hicolor/scalable/apps" RENAME "btop.svg")

@@ -60,6 +60,7 @@ namespace Menu {
    msgBox messageBox;
    int signalToSend{};
    int signalKillRet{};
+   bool priorityActionFailure{};
 
    const array<string, 32> P_Signals = {
 	   "0",
@@ -130,6 +131,11 @@ namespace Menu {
 		"29", "30", "31"
 #endif
 	};
+
+	std::string_view signal_name(const int signal) noexcept {
+		if (signal <= 0 or signal >= static_cast<int>(P_Signals.size())) return {};
+		return P_Signals[static_cast<size_t>(signal)];
+	}
 
   std::unordered_map<string, Input::Mouse_loc> mouse_mappings;
 
@@ -1014,12 +1020,14 @@ namespace Menu {
 
 	static int signalChoose(const string& key) {
 		static std::optional<int> s_pid;
+		static std::optional<Proc::ProcessIdentity> s_identity;
 		static int x{};
 		static int y{};
 		static int selected_signal = -1;
 
 		if (!s_pid) {
 			s_pid = (Config::getB("show_detailed") and Config::getI("selected_pid") == 0 ? Config::getI("detailed_pid") : Config::getI("selected_pid"));
+			s_identity = Proc::cached_identity(*s_pid);
 		}
 
 		if (bg.empty()) selected_signal = -1;
@@ -1031,7 +1039,7 @@ namespace Menu {
 			y = Term::height/2 - 9;
 			bg = Draw::createBox(x + 2, y, 78, 19, Theme::c("hi_fg"), true, "signals");
 			bg += Mv::to(y+2, x+3) + Theme::c("title") + Fx::b + cjust("Send signal to PID " + to_string(s_pid.value()) + " ("
-				+ uresize((s_pid == Config::getI("detailed_pid") ? Proc::detailed.entry.name : Config::getS("selected_name")), 30) + ")", 76);
+				+ uresize(replace_terminal_control(s_pid == Config::getI("detailed_pid") ? Proc::detailed.entry.name : Config::getS("selected_name")), 30) + ")", 76);
 		}
 		else if (is_in(key, "escape", "q")) {
 			goto MenuClosing;
@@ -1049,8 +1057,8 @@ namespace Menu {
 				signalKillRet = ESRCH;
 				menuMask.set(SignalReturn);
 			}
-			else if (kill(s_pid.value(), selected_signal) != 0) {
-				signalKillRet = errno;
+			else if (!s_identity || (signalKillRet = Proc::send_signal(*s_identity, selected_signal)) != 0) {
+				if (!s_identity) signalKillRet = ESRCH;
 				menuMask.set(SignalReturn);
 			}
 			goto MenuClosing;
@@ -1125,6 +1133,7 @@ namespace Menu {
 
 		MenuClosing:
 			s_pid.reset();
+			s_identity.reset();
 			return Closed;
 	}
 
@@ -1152,30 +1161,34 @@ namespace Menu {
 
 	static int signalSend(const string& key) {
 		static std::optional<int> s_pid;
+		static std::optional<Proc::ProcessIdentity> s_identity;
 
 		if (!s_pid) {
 			s_pid = (Config::getB("show_detailed") and Config::getI("selected_pid") == 0 ? Config::getI("detailed_pid") : Config::getI("selected_pid"));
+			s_identity = Proc::cached_identity(*s_pid);
 		}
 
 		if (redraw) {
 			atomic_wait(Runner::active);
-			auto& p_name = (s_pid == Config::getI("detailed_pid") ? Proc::detailed.entry.name : Config::getS("selected_name"));
+			const auto p_name = replace_terminal_control(s_pid == Config::getI("detailed_pid") ? Proc::detailed.entry.name : Config::getS("selected_name"));
+			const auto selected_signal_name = signal_name(signalToSend);
 			vector<string> cont_vec = {
 				Fx::b + Theme::c("main_fg") + "Send signal: " + Fx::ub + Theme::c("hi_fg") + to_string(signalToSend)
-				+ (signalToSend > 0 and signalToSend <= 32 ? Theme::c("main_fg") + " (" + P_Signals.at(signalToSend) + ')' : ""),
+				+ (not selected_signal_name.empty() ? Theme::c("main_fg") + " (" + string(selected_signal_name) + ')' : ""),
 
 				Fx::b + Theme::c("main_fg") + "To PID: " + Fx::ub + Theme::c("hi_fg") + to_string(s_pid.value()) + Theme::c("main_fg") + " ("
 				+ uresize(p_name, 16) + ')' + Fx::reset,
 			};
-			messageBox = Menu::msgBox{50, 1, cont_vec, (signalToSend > 1 and signalToSend <= 32 and signalToSend != 17 ? P_Signals.at(signalToSend) : "signal")};
+			messageBox = Menu::msgBox{50, 1, cont_vec, (not selected_signal_name.empty() and signalToSend != 17 ? selected_signal_name : "signal")};
 			Global::overlay = messageBox();
 		}
 		auto ret = messageBox.input(key);
 		if (ret == msgBox::Ok_Yes) {
 			signalKillRet = 0;
-			if (kill(s_pid.value(), signalToSend) != 0) {
-				signalKillRet = errno;
-				menuMask.set(SignalReturn);
+			priorityActionFailure = false;
+			if (!s_identity || (signalKillRet = Proc::send_signal(*s_identity, signalToSend)) != 0) {
+					if (!s_identity) signalKillRet = ESTALE;
+					menuMask.set(SignalReturn);
 			}
 			messageBox.clear();
 			goto MenuClosing;
@@ -1195,6 +1208,7 @@ namespace Menu {
 
 		MenuClosing:
 			s_pid.reset();
+			s_identity.reset();
 			return Closed;
 	}
 
@@ -1202,15 +1216,22 @@ namespace Menu {
 		if (redraw) {
 			vector<string> cont_vec;
 			cont_vec.push_back(Fx::b + Theme::g("used")[100] + "Failure:" + Theme::c("main_fg") + Fx::ub);
-			if (signalKillRet == EINVAL) {
-				cont_vec.push_back("Unsupported signal!" + Fx::reset);
-			}
-			else if (signalKillRet == EPERM) {
-				cont_vec.push_back("Insufficient permissions to send signal!" + Fx::reset);
-			}
+				if (signalKillRet == EINVAL) {
+					cont_vec.push_back(priorityActionFailure ? "Invalid nice value!" + Fx::reset : "Unsupported signal!" + Fx::reset);
+				}
+				else if (signalKillRet == EPERM || signalKillRet == EACCES) {
+					cont_vec.push_back(priorityActionFailure ? "Insufficient permissions to change process priority!" + Fx::reset
+						: "Insufficient permissions to send signal!" + Fx::reset);
+				}
 			else if (signalKillRet == ESRCH) {
 				cont_vec.push_back("Process not found!" + Fx::reset);
 			}
+				else if (signalKillRet == ESTALE) {
+					cont_vec.push_back("Process identity changed; select it again!" + Fx::reset);
+				}
+				else if (signalKillRet == ENOSYS && !priorityActionFailure) {
+					cont_vec.push_back("Safe process signaling is unavailable on this kernel!" + Fx::reset);
+				}
 			else {
 				cont_vec.push_back("Unknown error! (errno: " + to_string(signalKillRet) + ')' + Fx::reset);
 			}
@@ -1222,6 +1243,7 @@ namespace Menu {
 		auto ret = messageBox.input(key);
 		if (ret == msgBox::Ok_Yes or ret == msgBox::No_Esc) {
 			messageBox.clear();
+				priorityActionFailure = false;
 			return Closed;
 		}
 		else if (redraw) {
@@ -1809,6 +1831,7 @@ static int optionsMenu(const string& key) {
 
 	static int reniceMenu(const string& key) {
 		static std::optional<int> s_pid;
+		static std::optional<Proc::ProcessIdentity> s_identity;
 		static int x{};
 		static int y{};
 		static int selected_nice = 0;
@@ -1816,6 +1839,7 @@ static int optionsMenu(const string& key) {
 
 		if (!s_pid) {
 			s_pid = (Config::getB("show_detailed") and Config::getI("selected_pid") == 0 ? Config::getI("detailed_pid") : Config::getI("selected_pid"));
+			s_identity = Proc::cached_identity(*s_pid);
 		}
 
 		if (bg.empty()) {
@@ -1830,7 +1854,7 @@ static int optionsMenu(const string& key) {
 			y = Term::height/2 - 6;
 			bg = Draw::createBox(x + 2, y, 50, 13, Theme::c("hi_fg"), true, "renice");
 			bg += Mv::to(y+2, x+3) + Theme::c("title") + Fx::b + cjust("Renice PID " + to_string(s_pid.value()) + " ("
-				+ uresize((s_pid == Config::getI("detailed_pid") ? Proc::detailed.entry.name : Config::getS("selected_name")), 15) + ")", 48);
+				+ uresize(replace_terminal_control(s_pid == Config::getI("detailed_pid") ? Proc::detailed.entry.name : Config::getS("selected_name")), 15) + ")", 48);
 		}
 		else if (is_in(key, "escape", "q")) {
 			goto MenuClosing;
@@ -1843,9 +1867,12 @@ static int optionsMenu(const string& key) {
 					}
 					catch (...) { selected_nice = 0; }
 				}
-				if (not Proc::set_priority(s_pid.value(), selected_nice)) {
-					// TODO: show error message
-				}
+					const int result = (s_identity ? Proc::set_priority(*s_identity, selected_nice) : ESTALE);
+					if (result != 0) {
+						signalKillRet = result;
+						priorityActionFailure = true;
+						menuMask.set(SignalReturn);
+					}
 			}
 			goto MenuClosing;
 		}
@@ -1900,6 +1927,7 @@ static int optionsMenu(const string& key) {
 
 		MenuClosing:
 			s_pid.reset();
+			s_identity.reset();
 			return Closed;
 	}
 
