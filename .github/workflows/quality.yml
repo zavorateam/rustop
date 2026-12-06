@@ -1,0 +1,253 @@
+name: Quality gates
+
+permissions: {}
+
+on:
+  pull_request: {}
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-tests:
+    name: Linux tests (${{ matrix.compiler }})
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: g++
+            sanitizers: "OFF"
+            strict: "ON"
+          - compiler: clang++-23
+            sanitizers: "ON"
+            strict: "ON"
+    env:
+      ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 g++
+
+      - name: Install Clang toolchain
+        if: matrix.compiler == 'clang++-23'
+        run: wget -qO - https://apt.llvm.org/llvm.sh | sudo bash -s -- 23 all
+
+      - name: Configure
+        run: >-
+          cmake -S . -B build -G Ninja
+          -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
+          -DBUILD_TESTING=ON
+          -DBTOP_GPU=OFF
+          -DBTOP_STRICT_WARNINGS=${{ matrix.strict }}
+          -DBTOP_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
+
+      - name: Build
+        run: |
+          set +e
+          cmake --build build --parallel 2 > build/build.log 2>&1
+          status=$?
+          printf 'Compiler warnings: '
+          grep -c 'warning:' build/build.log || true
+          tail -n 50 build/build.log
+          exit ${status}
+
+      - name: Run unit, CLI and PTY smoke tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Upload strict compiler diagnostic baseline
+        if: always() && matrix.strict == 'ON'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: strict-compiler-diagnostics-${{ matrix.compiler }}
+          path: build/build.log
+          if-no-files-found: warn
+
+      - name: Check test binary with Valgrind
+        if: matrix.compiler == 'g++'
+        run: |
+          sudo apt-get install -y --no-install-recommends valgrind
+          valgrind --quiet --leak-check=full --show-leak-kinds=definite,indirect --errors-for-leak-kinds=definite,indirect --error-exitcode=1 build/tests/btop_test
+
+  linux-coverage:
+    name: Linux coverage baseline
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install coverage tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ gcovr python3
+
+      - name: Configure coverage build
+        run: cmake -S . -B build -G Ninja -DBUILD_TESTING=ON -DBTOP_GPU=OFF -DBTOP_ENABLE_COVERAGE=ON
+
+      - name: Build and test
+        run: |
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure
+
+      - name: Generate coverage reports
+        run: gcovr --root . --filter 'src/' --xml-pretty -o build/coverage.xml --html-details build/coverage.html
+
+      - name: Upload coverage reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-coverage
+          path: |
+            build/coverage.xml
+            build/coverage.html
+            build/coverage.*.html
+          if-no-files-found: error
+
+  linux-arm64-tests:
+    name: Linux arm64 glibc tests
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build python3 g++-14
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=g++-14 -DBUILD_TESTING=ON -DBTOP_GPU=OFF -DBTOP_STRICT_WARNINGS=ON
+
+      - name: Build and test
+        run: |
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure
+
+  macos-tests:
+    name: macOS tests (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: brew install cmake ninja llvm
+
+      - name: Configure with sanitizers
+        run: |
+          export CXX="$(brew --prefix llvm)/bin/clang++"
+          cmake -S . -B build -G Ninja -DBUILD_TESTING=ON -DBTOP_GPU=OFF -DBTOP_ENABLE_SANITIZERS=ON -DBTOP_STRICT_WARNINGS=ON
+
+      - name: Build
+        run: cmake --build build --parallel 2
+
+      - name: Run unit, CLI and PTY smoke tests
+        run: ctest --test-dir build --output-on-failure
+
+  freebsd-tests:
+    name: FreeBSD tests (${{ matrix.compiler.compiler }})
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler:
+          - compiler: clang++23
+            package: llvm23
+          - compiler: g++16
+            package: gcc16
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run tests in FreeBSD 15.1 VM
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        with:
+          arch: x86_64
+          release: "15.1"
+          envs: "CXX PACKAGE"
+          run: |
+            pkg install -y cmake git ninja python3 ${PACKAGE}
+            cmake -S . -B build -G Ninja -DBUILD_TESTING=ON -DBTOP_GPU=OFF -DBTOP_STRICT_WARNINGS=ON -DCMAKE_CXX_COMPILER="${CXX}"
+            cmake --build build --parallel 2
+            ctest --test-dir build --output-on-failure
+        env:
+          CXX: ${{ matrix.compiler.compiler }}
+          PACKAGE: ${{ matrix.compiler.package }}
+
+  static-analysis:
+    name: Static analysis and duplication report
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install analysis tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build nodejs npm cppcheck golang-go
+
+      - name: Install Clang analysis toolchain
+        run: wget -qO - https://apt.llvm.org/llvm.sh | sudo bash -s -- 23 all
+
+      - name: Lint GitHub Actions workflows
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          "$(go env GOPATH)/bin/actionlint" -config-file .github/actionlint.yaml .github/workflows/*.yml
+
+      - name: Generate compilation database
+        run: cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++-23 -DBUILD_TESTING=OFF -DBTOP_GPU=OFF
+
+      - name: Run clang-tidy checks
+        continue-on-error: true
+        run: |
+          jq -r '.[].file' build/compile_commands.json | sort -u > build/translation-units.txt
+          while IFS= read -r source; do
+            clang-tidy-23 -p build -checks='-*,clang-analyzer-*,bugprone-*,performance-*,portability-*' "$source"
+          done < build/translation-units.txt 2>&1 | tee build/clang-tidy.txt
+
+      - name: Run cppcheck portability and defect checks (initial baseline)
+        continue-on-error: true
+        run: cppcheck --enable=warning,performance,portability --std=c++23 --inline-suppr --suppress=missingIncludeSystem --quiet src tests 2>&1 | tee build/cppcheck.txt
+
+      - name: Report duplicated C++ fragments (initial baseline)
+        continue-on-error: true
+        run: npx --yes jscpd@4.0.5 --languages cpp --min-lines 10 --min-tokens 80 --reporters consoleFull,json --output build/duplication src tests
+
+      - name: Upload static analysis reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: static-analysis-reports
+          path: |
+            build/clang-tidy.txt
+            build/cppcheck.txt
+            build/duplication
+          if-no-files-found: warn
