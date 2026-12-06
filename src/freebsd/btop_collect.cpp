@@ -66,6 +66,8 @@ tab-size = 4
 #include <utility>
 #include <unordered_set>
 
+#include "btop_zfs.hpp"
+
 #include <fmt/format.h>
 
 #include "../btop_config.hpp"
@@ -151,7 +153,7 @@ namespace Mem {
 			do result = waitpid(pid, &status, 0);
 			while (result == -1 and errno == EINTR);
 			if (result != pid) {
-				pid = -1;
+				if (result == -1 and errno == ECHILD) pid = -1;
 				return false;
 			}
 			pid = -1;
@@ -169,6 +171,7 @@ namespace Mem {
 
 		posix_spawn_file_actions_t actions;
 		int error = posix_spawn_file_actions_init(&actions);
+		const bool actions_initialized = error == 0;
 		if (error != 0) {
 			Logger::debug("Could not initialize {} process: {}", executable, strerror(error));
 			return {};
@@ -193,7 +196,7 @@ namespace Mem {
 		pid_t pid{};
 		if (error == 0) error = posix_spawn(&pid, executable, &actions, &attributes, argv, environ);
 		if (attributes_initialized) posix_spawnattr_destroy(&attributes);
-		posix_spawn_file_actions_destroy(&actions);
+		if (actions_initialized) posix_spawn_file_actions_destroy(&actions);
 		write_pipe.reset();
 		if (error != 0) {
 			Logger::debug("Could not run {}: {}", executable, strerror(error));
@@ -664,7 +667,7 @@ namespace Mem {
 
 		// this code is for ZFS mounts
 		for (const auto &poolName : Mem::zpools) {
-			const string oid = fmt::format("kstat.zfs.{}.dataset", poolName);
+			const string oid = FreeBSD::Zfs::dataset_oid(poolName);
 			char* const argv[] = {const_cast<char*>("sysctl"), const_cast<char*>(oid.c_str()), nullptr};
 			const string sysCtl = Mem::run_command("/sbin/sysctl", argv);
 			if (sysCtl.empty()) continue;

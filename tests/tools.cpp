@@ -8,6 +8,16 @@
 
 #include "btop_tools.hpp"
 #include "btop_config.hpp"
+#include "freebsd/btop_zfs.hpp"
+
+TEST(freebsd_zfs, dataset_oid_keeps_pool_name_in_one_argument) {
+	EXPECT_EQ(FreeBSD::Zfs::dataset_oid("tank"), "kstat.zfs.tank.dataset");
+	EXPECT_EQ(FreeBSD::Zfs::dataset_oid("pool;touch /tmp/pwned"),
+			  "kstat.zfs.pool;touch /tmp/pwned.dataset");
+	EXPECT_EQ(FreeBSD::Zfs::dataset_oid("$(touch /tmp/pwned)"),
+			  "kstat.zfs.$(touch /tmp/pwned).dataset");
+	EXPECT_EQ(FreeBSD::Zfs::dataset_oid("pool name"), "kstat.zfs.pool name.dataset");
+}
 
 TEST(tools, string_split) {
 	EXPECT_EQ(Tools::ssplit(""), std::vector<std::string> {});
