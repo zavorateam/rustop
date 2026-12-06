@@ -206,12 +206,21 @@ TEST(tools, terminal_control_sequences_are_removed) {
 	EXPECT_EQ(Tools::replace_terminal_control("left\xC2\x9B" "2Jright"), "leftright");
 	EXPECT_EQ(Tools::replace_terminal_control("left\xC2\x9D" "52;c;clipboard\xC2\x9C" "right"), "leftright");
 	EXPECT_EQ(Tools::replace_terminal_control("safe\xE2\x80\xAE" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xE2\x80\x8B" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xE2\x81\xA0" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xEF\xBB\xBF" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xC2\xAD" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xE2\x80\xA8" "hidden"), "safe hidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xE2\x80\xA9" "hidden"), "safe hidden");
+	EXPECT_EQ(Tools::replace_terminal_control("left\x1B(Bright"), "leftright");
 	EXPECT_EQ(Tools::replace_terminal_control("safe\ntext"), "safe text");
 
 	std::string invalid_utf8 = "before";
 	invalid_utf8.push_back(static_cast<char>(0xFF));
 	invalid_utf8 += "after";
 	EXPECT_EQ(Tools::replace_terminal_control(invalid_utf8), "before after");
+	EXPECT_EQ(Tools::replace_terminal_control(std::string("a\xE0\x80\x80" "b", 5)), "a   b");
+	EXPECT_EQ(Tools::replace_terminal_control(std::string("a\xF4\x90\x80\x80" "b", 6)), "a    b");
 
 	EXPECT_EQ(Tools::replace_terminal_control("safe\x1B[31m", '\n'), "safe");
 	for (int value = 0x80; value <= 0x9f; ++value) {

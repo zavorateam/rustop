@@ -5,9 +5,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::thread;
+use std::process::{Child, Command, Stdio};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const MAX_COMMAND_OUTPUT: usize = 256 * 1024;
@@ -16,6 +17,11 @@ const MAX_SANITIZE_INPUT: usize = 64 * 1024;
 const MAX_FFI_OUTPUT: usize = 1024 * 1024;
 const MAX_WORKERS: usize = 8;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
+const SIGKILL: i32 = 9;
+
+unsafe extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct DatasetStats {
@@ -60,47 +66,83 @@ fn run_bounded(program: &str, args: &[&str]) -> Result<Vec<u8>, ()> {
     run_bounded_with_timeout(program, args, COMMAND_TIMEOUT)
 }
 
+fn terminate_process_group(child: &mut Child) {
+    if let Ok(process_group) = i32::try_from(child.id()) {
+        // The child is started in a dedicated process group, so this also
+        // terminates descendants that inherited the captured stdout pipe.
+        unsafe {
+            let _ = kill(-process_group, SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn join_reader_after_termination(reader: Option<JoinHandle<(Vec<u8>, bool)>>) {
+    if let Some(reader) = reader {
+        let join_deadline = Instant::now() + Duration::from_millis(100);
+        while !reader.is_finished() && Instant::now() < join_deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        if reader.is_finished() {
+            let _ = reader.join();
+        }
+    }
+}
+
 fn run_bounded_with_timeout(
     program: &str,
     args: &[&str],
     timeout: Duration,
 ) -> Result<Vec<u8>, ()> {
-    let mut child = Command::new(program)
+    let deadline = Instant::now().checked_add(timeout).ok_or(())?;
+    let mut command = Command::new(program);
+    command
         .args(args)
         .env_clear()
         .env("LC_ALL", "C")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| ())?;
+        .process_group(0);
+    let mut child = command.spawn().map_err(|_| ())?;
 
     let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
+        terminate_process_group(&mut child);
         return Err(());
     };
 
     // Drain stdout concurrently so a command cannot block while its pipe fills.
-    let reader = thread::spawn(move || {
+    let reader = thread::Builder::new().spawn(move || {
         let mut output = Vec::with_capacity(4096);
         let result = stdout
             .take((MAX_COMMAND_OUTPUT + 1) as u64)
             .read_to_end(&mut output);
         (output, result.is_ok())
     });
+    let reader = match reader {
+        Ok(reader) => reader,
+        Err(_) => {
+            terminate_process_group(&mut child);
+            return Err(());
+        }
+    };
 
-    let deadline = Instant::now().checked_add(timeout).ok_or(())?;
     let mut reader = Some(reader);
     let mut output: Option<Vec<u8>> = None;
 
     loop {
         if reader.as_ref().is_some_and(thread::JoinHandle::is_finished) {
             let handle = reader.take().ok_or(())?;
-            let (bytes, read_ok) = handle.join().map_err(|_| ())?;
+            let (bytes, read_ok) = match handle.join() {
+                Ok(result) => result,
+                Err(_) => {
+                    terminate_process_group(&mut child);
+                    return Err(());
+                }
+            };
             if !read_ok || bytes.len() > MAX_COMMAND_OUTPUT {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_process_group(&mut child);
                 return Err(());
             }
             output = Some(bytes);
@@ -109,27 +151,24 @@ fn run_bounded_with_timeout(
         match child.try_wait() {
             Ok(Some(status)) => {
                 if let Some(bytes) = output.take() {
-                    return if status.success() { Ok(bytes) } else { Err(()) };
+                    if status.success() && Instant::now() < deadline {
+                        return Ok(bytes);
+                    }
+                    terminate_process_group(&mut child);
+                    return Err(());
                 }
             }
             Ok(None) => {}
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                terminate_process_group(&mut child);
+                join_reader_after_termination(reader.take());
                 return Err(());
             }
         }
 
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            // The child has been reaped. Do not let a broken reader thread hold
-            // this collector open indefinitely if a descendant inherited stdout.
-            if let Some(handle) = reader.take() {
-                if handle.is_finished() {
-                    let _ = handle.join();
-                }
-            }
+            terminate_process_group(&mut child);
+            join_reader_after_termination(reader.take());
             return Err(());
         }
 
@@ -193,6 +232,9 @@ fn parse_dataset_stats(output: &str) -> Result<Vec<DatasetStats>, ()> {
         if !objset_prefix.contains(".dataset.objset-") {
             continue;
         }
+        if !matches!(field, "nread" | "nwritten" | "dataset_name") {
+            continue;
+        }
         let value = value.trim();
         let dataset = datasets.entry(objset_prefix.to_owned()).or_default();
 
@@ -223,7 +265,7 @@ fn parse_dataset_stats(output: &str) -> Result<Vec<DatasetStats>, ()> {
                     return Err(());
                 }
             }
-            _ => {}
+            _ => unreachable!("unknown kstat leaves are filtered above"),
         }
     }
 
@@ -334,69 +376,109 @@ fn is_bidi_control(character: char) -> bool {
     )
 }
 
+fn is_invisible_format_control(character: char) -> bool {
+    matches!(character as u32, 0x00AD | 0x200B | 0x2060 | 0xFEFF)
+}
+
+fn sanitize_character(
+    character: char,
+    valid: bool,
+    replacement: char,
+    state: &mut TerminalState,
+    output: &mut String,
+) {
+    *state = match *state {
+        TerminalState::Ground => match character {
+            '\u{001B}' => TerminalState::Escape,
+            '\u{009B}' => TerminalState::Csi,
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                TerminalState::StringSequence
+            }
+            '\u{009C}' => TerminalState::Ground,
+            value if is_bidi_control(value) || is_invisible_format_control(value) => {
+                TerminalState::Ground
+            }
+            value if !valid || value.is_control() || matches!(value, '\u{2028}' | '\u{2029}') => {
+                output.push(replacement);
+                TerminalState::Ground
+            }
+            value => {
+                output.push(value);
+                TerminalState::Ground
+            }
+        },
+        TerminalState::Escape => match character {
+            '[' => TerminalState::Csi,
+            ']' | 'P' | 'X' | '^' | '_' => TerminalState::StringSequence,
+            '\u{001B}' => TerminalState::Escape,
+            value if ('\u{0020}'..='\u{002F}').contains(&value) => TerminalState::Escape,
+            _ => TerminalState::Ground,
+        },
+        TerminalState::Csi => {
+            if ('\u{0040}'..='\u{007E}').contains(&character) {
+                TerminalState::Ground
+            } else if character == '\u{001B}' {
+                TerminalState::Escape
+            } else {
+                TerminalState::Csi
+            }
+        }
+        TerminalState::StringSequence => {
+            if character == '\u{0007}' || character == '\u{009C}' {
+                TerminalState::Ground
+            } else if character == '\u{001B}' {
+                TerminalState::StringEscape
+            } else {
+                TerminalState::StringSequence
+            }
+        }
+        TerminalState::StringEscape => {
+            if character == '\\' {
+                TerminalState::Ground
+            } else if character == '\u{001B}' {
+                TerminalState::StringEscape
+            } else {
+                TerminalState::StringSequence
+            }
+        }
+    };
+}
+
 fn sanitize_terminal_text(input: &[u8], replacement: u8) -> Vec<u8> {
-    let decoded = String::from_utf8_lossy(input);
     let replacement = if (0x20..=0x7E).contains(&replacement) {
         char::from(replacement)
     } else {
         ' '
     };
-    let mut output = String::with_capacity(decoded.len());
+    let mut output = String::with_capacity(input.len());
     let mut state = TerminalState::Ground;
+    let mut offset = 0;
 
-    for character in decoded.chars() {
-        state = match state {
-            TerminalState::Ground => match character {
-                '\u{001B}' => TerminalState::Escape,
-                '\u{009B}' => TerminalState::Csi,
-                '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                    TerminalState::StringSequence
+    // Match the C++ decoder's byte-at-a-time recovery: each malformed byte is
+    // replaced independently instead of collapsing a malformed sequence into
+    // one lossy replacement character.
+    while offset < input.len() {
+        match std::str::from_utf8(&input[offset..]) {
+            Ok(valid) => {
+                for character in valid.chars() {
+                    sanitize_character(character, true, replacement, &mut state, &mut output);
                 }
-                '\u{009C}' => TerminalState::Ground,
-                value if is_bidi_control(value) => TerminalState::Ground,
-                value if value.is_control() => {
-                    output.push(replacement);
-                    TerminalState::Ground
-                }
-                value => {
-                    output.push(value);
-                    TerminalState::Ground
-                }
-            },
-            TerminalState::Escape => match character {
-                '[' => TerminalState::Csi,
-                ']' | 'P' | 'X' | '^' | '_' => TerminalState::StringSequence,
-                '\u{001B}' => TerminalState::Escape,
-                _ => TerminalState::Ground,
-            },
-            TerminalState::Csi => {
-                if ('\u{0040}'..='\u{007E}').contains(&character) {
-                    TerminalState::Ground
-                } else if character == '\u{001B}' {
-                    TerminalState::Escape
-                } else {
-                    TerminalState::Csi
-                }
+                break;
             }
-            TerminalState::StringSequence => {
-                if character == '\u{0007}' || character == '\u{009C}' {
-                    TerminalState::Ground
-                } else if character == '\u{001B}' {
-                    TerminalState::StringEscape
-                } else {
-                    TerminalState::StringSequence
+            Err(error) => {
+                let valid_len = error.valid_up_to();
+                if valid_len > 0 {
+                    let valid = std::str::from_utf8(&input[offset..offset + valid_len])
+                        .expect("valid_up_to identifies a valid UTF-8 prefix");
+                    for character in valid.chars() {
+                        sanitize_character(character, true, replacement, &mut state, &mut output);
+                    }
+                    offset += valid_len;
                 }
+                sanitize_character('\u{FFFD}', false, replacement, &mut state, &mut output);
+                offset += 1;
             }
-            TerminalState::StringEscape => {
-                if character == '\\' {
-                    TerminalState::Ground
-                } else if character == '\u{001B}' {
-                    TerminalState::StringEscape
-                } else {
-                    TerminalState::StringSequence
-                }
-            }
-        };
+        }
     }
 
     output.into_bytes()
@@ -420,7 +502,8 @@ fn copy_to_ffi_buffer(destination: *mut u8, capacity: usize, data: &[u8]) -> isi
 /// # Safety
 /// When input_len is nonzero, input must point to a readable region of at
 /// least input_len bytes. When capacity is nonzero, destination must point to
-/// a writable region of at least capacity bytes.
+/// a writable region of at least capacity bytes. The input and destination
+/// regions must not overlap.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rustop_terminal_sanitize(
     input: *const u8,
@@ -478,7 +561,8 @@ pub unsafe extern "C" fn rustop_freebsd_zfs_list_pools(
 /// # Safety
 /// When `pools_len` is nonzero, `pools` must point to a readable region of at
 /// least `pools_len` bytes. When `capacity` is nonzero, `destination` must
-/// point to a writable region of at least `capacity` bytes.
+/// point to a writable region of at least `capacity` bytes. The input and
+/// destination regions must not overlap.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rustop_freebsd_zfs_collect(
     pools: *const u8,
@@ -517,7 +601,8 @@ pub unsafe extern "C" fn rustop_freebsd_zfs_collect(
 mod tests {
     use super::{
         DatasetStats, encode_pool_name, parse_dataset_stats, run_bounded_with_timeout,
-        sanitize_terminal_text, valid_encoded_pool_name, valid_pool_name, zpool_executable,
+        rustop_terminal_sanitize, sanitize_terminal_text, valid_encoded_pool_name, valid_pool_name,
+        zpool_executable,
     };
     use std::time::{Duration, Instant};
 
@@ -543,13 +628,75 @@ mod tests {
         assert_eq!(String::from_utf8(output).unwrap(), "safe");
 
         let output = sanitize_terminal_text(&[b'a', 0xFF, b'\n', 0x1B, b'[', b'2', b'J'], b'\x1B');
-        assert_eq!(String::from_utf8(output).unwrap(), "a\u{FFFD} ");
+        assert_eq!(String::from_utf8(output).unwrap(), "a  ");
+
+        let output = sanitize_terminal_text(b"a\xE0\x80\x80b\xF4\x90\x80\x80c", b' ');
+        assert_eq!(String::from_utf8(output).unwrap(), "a   b    c");
+    }
+
+    #[test]
+    fn removes_invisible_format_controls_and_terminal_line_separators() {
+        let output = sanitize_terminal_text(
+            "safe\u{00AD}\u{200B}\u{2060}\u{FEFF}hidden\u{2028}line\u{2029}paragraph".as_bytes(),
+            b' ',
+        );
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "safehidden line paragraph"
+        );
+
+        let output = sanitize_terminal_text(b"left\x1B(Bright", b' ');
+        assert_eq!(String::from_utf8(output).unwrap(), "leftright");
+    }
+
+    #[test]
+    fn ffi_rejects_invalid_utf8_and_small_output_buffers_without_partial_writes() {
+        let invalid = [b'a', 0xFF];
+        let mut destination = [0xAA; 8];
+        let result = unsafe {
+            rustop_terminal_sanitize(
+                invalid.as_ptr(),
+                invalid.len(),
+                b' ',
+                destination.as_mut_ptr(),
+                destination.len(),
+            )
+        };
+        assert_eq!(result, -2);
+        assert_eq!(destination, [0xAA; 8]);
+
+        let valid = b"safe\ntext";
+        let mut small_destination = [0xBB; 4];
+        let result = unsafe {
+            rustop_terminal_sanitize(
+                valid.as_ptr(),
+                valid.len(),
+                b' ',
+                small_destination.as_mut_ptr(),
+                small_destination.len(),
+            )
+        };
+        assert_eq!(result, -2);
+        assert_eq!(small_destination, [0xBB; 4]);
     }
 
     #[test]
     fn terminates_commands_that_exceed_the_deadline() {
         let started = Instant::now();
         let result = run_bounded_with_timeout("/bin/sleep", &["2"], Duration::from_millis(75));
+
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn terminates_descendants_that_keep_stdout_open_after_parent_exit() {
+        let started = Instant::now();
+        let result = run_bounded_with_timeout(
+            "/bin/sh",
+            &["-c", "/bin/sleep 5 & exit 0"],
+            Duration::from_millis(75),
+        );
 
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(1));
@@ -579,6 +726,9 @@ mod tests {
     #[test]
     fn parses_multiple_dataset_records() {
         let input = concat!(
+            // Unknown kstat leaves must not create incomplete records.
+            "kstat.zfs.tank.dataset.objset-0xdead.checksum: 42\n",
+            "kstat.zfs.tank.dataset.objset-0x10b.creation: 99\n",
             // FreeBSD's documented example lists dataset_name after counters.
             "kstat.zfs.tank.dataset.objset-0x10b.dataset_name: tank/home\n",
             // Interleave records and shuffle field order to prove grouping is

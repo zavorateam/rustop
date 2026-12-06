@@ -388,6 +388,11 @@ namespace Tools {
 				|| (codepoint >= 0x2066 && codepoint <= 0x206F);
 		};
 
+		const auto is_invisible_format_control = [](const std::uint32_t codepoint) {
+			return codepoint == 0x00AD || codepoint == 0x200B
+				|| codepoint == 0x2060 || codepoint == 0xFEFF;
+		};
+
 		enum class TerminalSequence : std::uint8_t {
 			text,
 			escape,
@@ -423,10 +428,12 @@ namespace Tools {
 					|| codepoint == 0x009D || codepoint == 0x009E || codepoint == 0x009F) {
 					state = TerminalSequence::string;
 				}
-				else if (codepoint == 0x009C || is_bidi_control(codepoint)) {
-					// Drop stray string terminators and bidirectional formatting controls.
+				else if (codepoint == 0x009C || is_bidi_control(codepoint)
+					|| is_invisible_format_control(codepoint)) {
+					// Drop stray string terminators and invisible formatting controls.
 				}
 				else if (!decoded.valid || codepoint < 0x20 || codepoint == 0x7F
+					|| codepoint == 0x2028 || codepoint == 0x2029
 					|| (codepoint >= 0x80 && codepoint <= 0x9F)) {
 					sanitized.push_back(safe_replacement);
 				}

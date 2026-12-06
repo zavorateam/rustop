@@ -10,6 +10,7 @@ system or ABI.
 |---|---|---|
 | Native build and unit tests | C++23 build, GoogleTest, CLI smoke tests | Linux, macOS, FreeBSD |
 | Terminal lifecycle smoke test | Starts btop in a real pseudo-terminal, checks rendered CPU panel and alternate-screen/cursor setup/restoration, exits with `q`, samples peak RSS and enforces a generous 512 MiB ceiling | Linux, macOS, FreeBSD when Python 3 is available |
+| Hostile process-name TUI test | Sets a process comm field containing an OSC 52 introducer, checks sanitized list/detail, signal chooser/confirmation and renice labels, and asserts no OSC 52 sequence reaches the PTY stream | Linux graphical E2E job |
 | Cross-architecture builds | Compile compatibility across the existing musl target matrix | Linux cross toolchains |
 | Compiler diagnostics | Baseline warnings plus optional conversion/sign/shadow diagnostics | Native Linux GCC quality job; all platform builds retain `-Wall -Wextra -Wpedantic` |
 | Address/undefined behavior sanitizers | AddressSanitizer, LeakSanitizer where supported, UndefinedBehaviorSanitizer | Linux Clang and macOS matrix |
@@ -92,7 +93,10 @@ be inferred away from a green CI badge.
   a deterministic resource-usage benchmark needs a defined workload and
   platform-specific baseline before it can be a reliable gate.
 - The PTY smoke test checks startup, key-driven shutdown and terminal mode
-  restoration. It is not a screenshot/golden-render test and does not validate
+  restoration. The Linux graphical E2E test additionally renders a hostile
+  process name through the detail, signal chooser/confirmation and renice
+  views, and verifies the raw PTY stream contains no OSC 52 clipboard sequence.
+  It is not a screenshot/golden-render test and does not validate
   every widget, locale, terminal emulator or process-list rendering path.
 - Real ZFS/SUID integration and complete interactive renderer coverage require
   dedicated fixtures/privileges and remain separate follow-up work.

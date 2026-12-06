@@ -12,6 +12,7 @@ import errno
 import fcntl
 import html
 import os
+import re
 import pty
 import select
 import signal
@@ -139,12 +140,19 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
     stream = pyte.Stream(screen)
     snapshot_written = False
     sent_quit = False
+    interaction_stage = 0
+    interaction_at = 0.0
+    saw_detail_view = False
+    saw_signal_chooser = False
+    saw_signal_label = False
+    saw_renice_label = False
+    hostile_pid: str | None = None
     started = time.monotonic()
-    deadline = started + 10
+    deadline = started + 15
 
     try:
         process = subprocess.Popen(
-            [str(binary), "--filter", "evil"],
+            [str(binary), "--filter", "!^evil"],
             stdin=slave,
             stdout=slave,
             stderr=slave,
@@ -172,11 +180,38 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
 
             display = "\n".join(screen.display)
             has_cpu_panel = "cpu" in display.lower()
-            has_hostile_process = any(
-                (parts := line.strip().lstrip("│").strip().split())
-                and len(parts) >= 2
-                and parts[0].isdigit()
-                and parts[1].lower() == "evil"
+            for line in screen.display:
+                process_match = re.search(r"\b(\d+)\s*evil\b", line, re.IGNORECASE)
+                if process_match:
+                    hostile_pid = process_match.group(1)
+                    break
+            has_hostile_process = hostile_pid is not None
+            display_lower = display.lower()
+            if hostile_pid is not None:
+                saw_detail_view = saw_detail_view or (
+                    any(
+                        re.search(rf"\b{hostile_pid}\s+evil\b", normalized)
+                        and "terminate" in normalized
+                        and "signals" in normalized
+                        for normalized in (
+                            re.sub(r"[^A-Za-z0-9]+", " ", line).lower()
+                            for line in screen.display
+                        )
+                    )
+                )
+            saw_signal_chooser = saw_signal_chooser or (
+                "signals" in display_lower
+                and any(
+                    re.search(r"send signal to pid\s+\d+\s+\(evil", line, re.IGNORECASE)
+                    for line in screen.display
+                )
+            )
+            saw_signal_label = saw_signal_label or any(
+                "to pid:" in line.lower() and "evil" in line.lower()
+                for line in screen.display
+            )
+            saw_renice_label = saw_renice_label or any(
+                "renice pid" in line.lower() and "evil" in line.lower()
                 for line in screen.display
             )
             elapsed = time.monotonic() - started
@@ -188,8 +223,42 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
                     "TUI did not render the CPU panel and sanitized hostile process row"
                 )
             if snapshot_written and not sent_quit:
-                os.write(master, b"q")
-                sent_quit = True
+                now = time.monotonic()
+                if interaction_stage == 0 and hostile_pid is not None:
+                    os.write(master, b"\x1b[B")  # Select the sole hostile process.
+                    interaction_stage = 1
+                    interaction_at = now
+                elif interaction_stage == 1 and now - interaction_at >= 0.25:
+                    os.write(master, b"\r")  # Open detailed process view.
+                    interaction_stage = 2
+                    interaction_at = now
+                elif interaction_stage == 2 and saw_detail_view:
+                    os.write(master, b"s")  # Open signal chooser.
+                    interaction_stage = 3
+                    interaction_at = now
+                elif interaction_stage == 3 and saw_signal_chooser:
+                    os.write(master, b"\x1b")  # Close signal chooser.
+                    interaction_stage = 4
+                    interaction_at = now
+                elif interaction_stage == 4 and now - interaction_at >= 0.25 and saw_detail_view:
+                    os.write(master, b"t")  # Open signal confirmation dialog.
+                    interaction_stage = 5
+                    interaction_at = now
+                elif interaction_stage == 5 and saw_signal_label:
+                    os.write(master, b"\x1b")  # Abort signal confirmation.
+                    interaction_stage = 6
+                    interaction_at = now
+                elif interaction_stage == 6 and now - interaction_at >= 0.25 and saw_detail_view:
+                    os.write(master, b"N")  # Open renice dialog.
+                    interaction_stage = 7
+                    interaction_at = now
+                elif interaction_stage == 7 and saw_renice_label:
+                    os.write(master, b"\x1b")  # Close renice dialog.
+                    interaction_stage = 8
+                    interaction_at = now
+                elif interaction_stage == 8 and now - interaction_at >= 0.25 and saw_detail_view:
+                    os.write(master, b"q")
+                    sent_quit = True
 
         if process.poll() is None:
             if not sent_quit:
@@ -208,6 +277,14 @@ def run_tui(binary: Path, env: dict[str, str], artifact: Path) -> bytes:
             raise RuntimeError(f"TUI exited with status {process.returncode}")
         if not snapshot_written:
             raise RuntimeError("TUI produced no renderable screen; screenshot was not created")
+        if interaction_stage < 8:
+            raise RuntimeError(f"TUI interaction sequence stopped at stage {interaction_stage}")
+        if not saw_detail_view:
+            raise RuntimeError("TUI did not render the detailed process view")
+        if not saw_signal_label:
+            raise RuntimeError("Signal confirmation dialog did not render the hostile process label")
+        if not saw_renice_label:
+            raise RuntimeError("Renice dialog did not render the hostile process label")
         if OSC52 in raw:
             raise RuntimeError("OSC 52 clipboard sequence leaked into terminal output")
         if len(raw) < 256:
