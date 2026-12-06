@@ -1293,6 +1293,9 @@ Testing requires [CMake](cmake.org). Tests are build by default and can be run w
 
 If you want to disable building tests, pass `-DBUILD_TESTING=OFF` to the configure step.
 
+The CI quality gates, sanitizer configurations, coverage reports, static-analysis baselines and
+platform/ABI test matrix are documented in [Quality Assurance](docs/QUALITY_ASSURANCE.md).
+
 ## Installing the snap
 [![btop](https://snapcraft.io/btop/badge.svg)](https://snapcraft.io/btop)
 

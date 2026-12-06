@@ -30,6 +30,9 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(BTOP_STATIC "Link btop statically" OFF)
 option(BTOP_GPU "Enable GPU support" ON)
+option(BTOP_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(BTOP_ENABLE_COVERAGE "Enable compiler coverage instrumentation" OFF)
+option(BTOP_STRICT_WARNINGS "Enable additional strict compiler diagnostics" OFF)
 cmake_dependent_option(BTOP_RSMI_STATIC "Link statically to ROCm SMI" OFF "BTOP_GPU" OFF)
 
 # Enable LTO in release builds by default
@@ -132,6 +135,41 @@ if(NOT HAS_CXX_STRING_CONTAINS)
 endif()
 
 target_compile_options(libbtop PUBLIC -Wall -Wextra -Wpedantic)
+
+if(BTOP_STRICT_WARNINGS)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(libbtop PUBLIC
+      -Wconversion
+      -Wsign-conversion
+      -Wshadow
+      -Wformat=2
+      -Wundef
+      -Werror=return-type
+      -Werror=uninitialized
+    )
+  endif()
+endif()
+
+if(BTOP_ENABLE_SANITIZERS)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT MSVC)
+    target_compile_options(libbtop PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(btop PRIVATE -fsanitize=address,undefined)
+  else()
+    message(FATAL_ERROR "BTOP_ENABLE_SANITIZERS requires a Clang or GCC toolchain")
+  endif()
+endif()
+
+if(BTOP_ENABLE_COVERAGE)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(libbtop PUBLIC --coverage -O0 -g)
+    target_link_options(btop PRIVATE --coverage)
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(libbtop PUBLIC -fprofile-instr-generate -fcoverage-mapping -O0 -g)
+    target_link_options(btop PRIVATE -fprofile-instr-generate -fcoverage-mapping)
+  else()
+    message(FATAL_ERROR "BTOP_ENABLE_COVERAGE requires a Clang or GCC toolchain")
+  endif()
+endif()
 
 include(CheckCXXCompilerFlag)
 
