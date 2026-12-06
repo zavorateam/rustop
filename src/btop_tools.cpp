@@ -389,8 +389,10 @@ namespace Tools {
 		};
 
 		const auto is_invisible_format_control = [](const std::uint32_t codepoint) {
-			return codepoint == 0x00AD || codepoint == 0x200B
-				|| codepoint == 0x2060 || codepoint == 0xFEFF;
+			return codepoint == 0x00AD || codepoint == 0x180E || codepoint == 0x200B
+				|| codepoint == 0x2060 || (codepoint >= 0x2061 && codepoint <= 0x2065)
+				|| codepoint == 0xFEFF || (codepoint >= 0xFFF9 && codepoint <= 0xFFFB)
+				|| (codepoint >= 0xE0000 && codepoint <= 0xE007F);
 		};
 
 		enum class TerminalSequence : std::uint8_t {

@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "btop_tools.hpp"
+#include "btop_menu.hpp"
 #include "btop_config.hpp"
 #ifdef __linux__
 	#include "linux/btop_cgroup.hpp"
@@ -210,6 +211,13 @@ TEST(tools, terminal_control_sequences_are_removed) {
 	EXPECT_EQ(Tools::replace_terminal_control("safe\xE2\x81\xA0" "hidden"), "safehidden");
 	EXPECT_EQ(Tools::replace_terminal_control("safe\xEF\xBB\xBF" "hidden"), "safehidden");
 	EXPECT_EQ(Tools::replace_terminal_control("safe\xC2\xAD" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xE1\xA0\x8E" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xE2\x81\xA1" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xE2\x81\xA2\xE2\x81\xA3\xE2\x81\xA4\xE2\x81\xA5" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xEF\xBF\xB9" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xEF\xBF\xBA\xEF\xBF\xBB" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xF3\xA0\x80\x81" "hidden"), "safehidden");
+	EXPECT_EQ(Tools::replace_terminal_control("safe\xF3\xA0\x80\xA0\xF3\xA0\x81\xBF" "hidden"), "safehidden");
 	EXPECT_EQ(Tools::replace_terminal_control("safe\xE2\x80\xA8" "hidden"), "safe hidden");
 	EXPECT_EQ(Tools::replace_terminal_control("safe\xE2\x80\xA9" "hidden"), "safe hidden");
 	EXPECT_EQ(Tools::replace_terminal_control("left\x1B(Bright"), "leftright");

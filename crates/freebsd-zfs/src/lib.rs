@@ -382,7 +382,11 @@ fn is_bidi_control(character: char) -> bool {
 }
 
 fn is_invisible_format_control(character: char) -> bool {
-    matches!(character as u32, 0x00AD | 0x200B | 0x2060 | 0xFEFF)
+    matches!(
+        character as u32,
+        0x00AD | 0x180E | 0x200B | 0x2060 | 0x2061..=0x2065 | 0xFEFF
+            | 0xFFF9..=0xFFFB | 0xE0000..=0xE007F
+    )
 }
 
 fn sanitize_character(
@@ -646,7 +650,7 @@ mod tests {
     #[test]
     fn removes_invisible_format_controls_and_terminal_line_separators() {
         let output = sanitize_terminal_text(
-            "safe\u{00AD}\u{200B}\u{2060}\u{FEFF}hidden\u{2028}line\u{2029}paragraph".as_bytes(),
+            "safe\u{00AD}\u{180E}\u{200B}\u{2060}\u{2061}\u{2062}\u{2063}\u{2064}\u{2065}\u{FEFF}\u{FFF9}\u{FFFA}\u{FFFB}\u{E0001}\u{E0020}\u{E007F}hidden\u{2028}line\u{2029}paragraph".as_bytes(),
             b' ',
         );
         assert_eq!(
