@@ -27,7 +27,7 @@ fn valid_pool_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.' | b'%'))
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
 }
 
 fn encode_pool_name(name: &str) -> Option<String> {
@@ -35,6 +35,24 @@ fn encode_pool_name(name: &str) -> Option<String> {
         return None;
     }
     Some(name.replace('.', "%25"))
+}
+
+fn valid_encoded_pool_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let mut offset = 0;
+    while offset < bytes.len() {
+        if bytes[offset] == b'%' {
+            if bytes.get(offset..offset + 3) != Some(b"%25") {
+                return false;
+            }
+            offset += 3;
+        } else if bytes[offset].is_ascii_alphanumeric() || matches!(bytes[offset], b'_' | b'-') {
+            offset += 1;
+        } else {
+            return false;
+        }
+    }
+    !bytes.is_empty()
 }
 
 fn run_bounded(program: &str, args: &[&str]) -> Result<Vec<u8>, ()> {
@@ -156,15 +174,16 @@ fn parse_dataset_stats(output: &str) -> Result<Vec<DatasetStats>, ()> {
     let mut current = DatasetStats::default();
 
     for line in output.lines() {
-        let Some((_, fields)) = line.split_once(": ") else {
-            continue;
-        };
-        let Some((key, value)) = fields.split_once(": ") else {
+        // `sysctl kstat.zfs.<pool>.dataset` prints each leaf as a fully
+        // qualified MIB name followed by its value, for example:
+        // `kstat.zfs.tank.dataset.objset-0x10b.nread: 123`. The statistic
+        // name is the final MIB component, not a second `key: value` pair.
+        let Some((mib, value)) = line.split_once(": ") else {
             continue;
         };
         let value = value.trim();
 
-        match key.trim() {
+        match mib.rsplit('.').next().unwrap_or_default() {
             "nread" => current.read = value.parse().map_err(|_| ())?,
             "nwritten" => current.written = value.parse().map_err(|_| ())?,
             "dataset_name" => {
@@ -183,7 +202,7 @@ fn parse_dataset_stats(output: &str) -> Result<Vec<DatasetStats>, ()> {
 }
 
 fn collect_pool(pool: &str) -> Result<Vec<DatasetStats>, ()> {
-    if !valid_pool_name(pool) {
+    if !valid_encoded_pool_name(pool) {
         return Err(());
     }
     let mib = format!("kstat.zfs.{pool}.dataset");
@@ -460,7 +479,7 @@ pub unsafe extern "C" fn rustop_freebsd_zfs_collect(
 mod tests {
     use super::{
         DatasetStats, encode_pool_name, parse_dataset_stats, run_bounded_with_timeout,
-        sanitize_terminal_text, valid_pool_name, zpool_executable,
+        sanitize_terminal_text, valid_encoded_pool_name, valid_pool_name, zpool_executable,
     };
     use std::time::{Duration, Instant};
 
@@ -512,18 +531,22 @@ mod tests {
         );
         assert!(encode_pool_name("tank;id").is_none());
         assert!(encode_pool_name("tank/child").is_none());
+        assert!(encode_pool_name("tank%25archive").is_none());
         assert!(!valid_pool_name(""));
+        assert!(valid_encoded_pool_name("tank%25archive"));
+        assert!(!valid_encoded_pool_name("tank%2Farchive"));
+        assert!(!valid_encoded_pool_name("tank.archive"));
     }
 
     #[test]
     fn parses_multiple_dataset_records() {
         let input = concat!(
-            "kstat.zfs.tank.dataset: nread: 123\n",
-            "kstat.zfs.tank.dataset: nwritten: 456\n",
-            "kstat.zfs.tank.dataset: dataset_name: tank/home\n",
-            "kstat.zfs.tank.dataset: nread: 7\n",
-            "kstat.zfs.tank.dataset: nwritten: 9\n",
-            "kstat.zfs.tank.dataset: dataset_name: tank/var\n",
+            "kstat.zfs.tank.dataset.objset-0x10b.nread: 123\n",
+            "kstat.zfs.tank.dataset.objset-0x10b.nwritten: 456\n",
+            "kstat.zfs.tank.dataset.objset-0x10b.dataset_name: tank/home\n",
+            "kstat.zfs.tank.dataset.objset-0x10c.nread: 7\n",
+            "kstat.zfs.tank.dataset.objset-0x10c.nwritten: 9\n",
+            "kstat.zfs.tank.dataset.objset-0x10c.dataset_name: tank/var\n",
         );
 
         assert_eq!(
@@ -545,7 +568,13 @@ mod tests {
 
     #[test]
     fn rejects_non_numeric_counters_and_tab_in_dataset_name() {
-        assert!(parse_dataset_stats("kstat: nread: not-a-number\n").is_err());
-        assert!(parse_dataset_stats("kstat: dataset_name: tank\towned\n").is_err());
+        assert!(
+            parse_dataset_stats("kstat.zfs.tank.dataset.objset-0x10b.nread: not-a-number\n")
+                .is_err()
+        );
+        assert!(
+            parse_dataset_stats("kstat.zfs.tank.dataset.objset-0x10b.dataset_name: tank\towned\n")
+                .is_err()
+        );
     }
 }
