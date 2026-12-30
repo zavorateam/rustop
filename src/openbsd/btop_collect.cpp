@@ -1013,14 +1013,17 @@ namespace Proc {
 
 	//* Get detailed info for selected process
 	void _collect_details(const size_t pid, vector<proc_info> &procs) {
-		if (pid != detailed.last_pid) {
+		auto p_info = rng::find(procs, pid, &proc_info::pid);
+		if (p_info == procs.end()) return;
+		if (pid != detailed.last_pid || !detailed.last_start_id_valid || detailed.last_start_id != p_info->start_id) {
 			detailed = {};
 			detailed.last_pid = pid;
+			detailed.last_start_id = p_info->start_id;
+			detailed.last_start_id_valid = p_info->start_id_valid;
 			detailed.skip_smaps = not Config::getB("proc_info_smaps");
 		}
 
 		//? Copy proc_info for process from proc vector
-		auto p_info = rng::find(procs, pid, &proc_info::pid);
 		detailed.entry = *p_info;
 
 		//? Update cpu percent deque for process cpu graph
@@ -1116,14 +1119,22 @@ namespace Proc {
 					}
 					else continue;
 				}
-				else if (dead_procs.contains(pid)) continue;
-
 				auto &new_proc = *find_old;
+					const bool start_id_valid = kproc->p_uvalid != 0;
+					const uint64_t start_id = (start_id_valid
+						? static_cast<uint64_t>(kproc->p_ustart_sec) * 1'000'000ULL + kproc->p_ustart_usec
+						: 0);
+					if (new_proc.start_id_valid != start_id_valid || (start_id_valid && new_proc.start_id != start_id)) {
+						Proc::reset_identity_cache(new_proc, start_id, start_id_valid);
+						dead_procs.erase(pid);
+						no_cache = true;
+					}
+					else if (dead_procs.contains(pid)) continue;
 
 				//? Get program name, command, username, parent pid, nice and status
 				if (no_cache) {
 					if (string(kproc->p_comm) == "idle"s) {
-						current_procs.pop_back();
+							current_procs.erase(find_old);
 						found.pop_back();
 						continue;
 					}

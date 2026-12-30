@@ -36,6 +36,9 @@ tab-size = 4
 #include "btop_shared.hpp"
 #include "btop_theme.hpp"
 #include "btop_tools.hpp"
+#ifdef __linux__
+	#include "linux/btop_cgroup.hpp"
+#endif
 
 using std::array;
 using std::clamp;
@@ -351,7 +354,7 @@ namespace Draw {
 			return false;
 		else {
 			c_time = n_time;
-			const auto new_clock = Tools::strf_time(clock_format);
+			const auto new_clock = replace_terminal_control(Tools::strf_time(clock_format));
 			if (not force and new_clock == clock_str) return false;
 			clock_str = new_clock;
 		}
@@ -379,6 +382,7 @@ namespace Draw {
 
 		}
 
+		clock_str = replace_terminal_control(clock_str);
 		clock_str = uresize(clock_str, std::max(10, width - 66 - (Term::width >= 100 and Config::getB("show_battery") and Cpu::has_battery ? 22 : 0)));
 		out.clear();
 
@@ -968,8 +972,14 @@ namespace Cpu {
 				load_avg += fmt::format(" {:.2f}", val);
 			}
 
-			int len = load_avg_pre.size() + load_avg.size();
-			out += Mv::to(b_y + cy, b_x + 1) + string(max(b_width - len - 2, 0), ' ') + Theme::c("main_fg") + Fx::b + load_avg_pre + Fx::ub + load_avg;
+			string footer = load_avg_pre + load_avg;
+		#ifdef __linux__
+			if (const auto cgroup = Cgroup::summary(); not cgroup.empty())
+				footer += " | " + cgroup;
+		#endif
+			footer = uresize(footer, max(b_width - 2, 0));
+			const auto footer_width = static_cast<int>(ulen(footer));
+			out += Mv::to(b_y + cy, b_x + 1) + string(max(b_width - footer_width - 2, 0), ' ') + Theme::c("main_fg") + Fx::b + footer;
 		}
 
 	#ifdef GPU_SUPPORT
@@ -1706,6 +1716,8 @@ namespace Proc {
 
 	string draw(const vector<proc_info>& plist, bool force_redraw, bool data_same) {
 		if (Runner::stopping) return "";
+		pid_t rendered_pid = 0;
+		uint64_t rendered_start_id = 0;
 		auto proc_tree = Config::getB("proc_tree");
 		bool show_detailed = (Config::getB("show_detailed") and cmp_equal(Proc::detailed.last_pid, Config::getI("detailed_pid")));
 		bool proc_gradient = (Config::getB("proc_gradient") and not Config::getB("lowcolor") and Theme::gradients.contains("proc"));
@@ -1831,11 +1843,12 @@ namespace Proc {
 
 				//? Draw structure of details box
 				const string pid_str = to_string(detailed.entry.pid);
+				const auto san_name = replace_terminal_control(detailed.entry.name);
 				out += Mv::to(y, x) + Theme::c("proc_box") + Symbols::div_left + Symbols::h_line + title_left + Theme::c("hi_fg") + Fx::b
 				+ (tty_mode ? "4" : Symbols::superscript.at(4)) + Theme::c("title") + "proc"
 					+ Fx::ub + title_right + Symbols::h_line * (width - 10) + Symbols::div_right
 					+ Mv::to(d_y, dgraph_x + 2) + title_left + Fx::b + Theme::c("title") + pid_str + Fx::ub + title_right
-					+ title_left + Fx::b + Theme::c("title") + uresize(detailed.entry.name, dgraph_width - pid_str.size() - 7, true) + Fx::ub + title_right;
+					+ title_left + Fx::b + Theme::c("title") + uresize(san_name, dgraph_width - pid_str.size() - 7, true) + Fx::ub + title_right;
 
 				out += Mv::to(d_y, d_x - 1) + Theme::c("proc_box") + Symbols::div_up + Mv::to(y, d_x - 1) + Symbols::div_down + Theme::c("div_line");
 				for (const int& i : iota(1, 8)) out += Mv::to(d_y + i, d_x - 1) + Symbols::v_line;
@@ -1887,7 +1900,7 @@ namespace Proc {
 				out += Mv::to(d_y + 5 + i++, d_x + 1) + l;
 
 				out += Theme::c("main_fg") + Fx::ub;
-				const auto san_cmd = replace_ascii_control(detailed.entry.cmd);
+				const auto san_cmd = replace_terminal_control(detailed.entry.cmd);
 				const int cmd_size = ulen(san_cmd, true);
 				for (int num_lines = min(3, (int)ceil((double)cmd_size / (d_width - 5))), i = 0; i < num_lines; i++) {
 					out += Mv::to(d_y + 5 + (num_lines == 1 ? 1 : i), d_x + 3)
@@ -2017,8 +2030,8 @@ namespace Proc {
 									+ cjust(detailed.elapsed, item_width);
 			if (item_fit >= 3) out += cjust(detailed.io_read, item_width);
 			if (item_fit >= 4) out += cjust(detailed.io_write, item_width);
-			if (item_fit >= 5) out += cjust(detailed.parent, item_width, true);
-			if (item_fit >= 6) out += cjust(detailed.entry.user, item_width, true);
+			if (item_fit >= 5) out += cjust(replace_terminal_control(detailed.parent), item_width, true);
+			if (item_fit >= 6) out += cjust(replace_terminal_control(detailed.entry.user), item_width, true);
 			if (item_fit >= 7) out += cjust(to_string(detailed.entry.threads), item_width);
 			if (item_fit >= 8) out += cjust(to_string(detailed.entry.p_nice), item_width);
 
@@ -2047,12 +2060,16 @@ namespace Proc {
 		int lc = 0;
 		for (int n=0; auto& p : plist) {
 			if (p.filtered or (proc_tree and p.tree_index == plist.size()) or n++ < start) continue;
+			const auto san_name = replace_terminal_control(p.name);
+			const auto san_user = replace_terminal_control(p.user);
 			bool is_selected = (lc + 1 == selected);
 			bool is_followed = followed_pid == (int)p.pid;
 			if (is_selected) {
 				selected_pid = (int)p.pid;
-				selected_name = p.name;
+				selected_name = san_name;
 				selected_depth = p.depth;
+				rendered_pid = static_cast<pid_t>(p.pid);
+				rendered_start_id = (p.start_id_valid && p.state != 'X' ? p.start_id : 0);
 			}
 
 			//? Update graphs for processes with above 0.0% cpu usage, delete if below 0.1% 10x times
@@ -2105,7 +2122,7 @@ namespace Proc {
 				}
 			}
 
-			const auto san_cmd = replace_ascii_control(p.cmd);
+			const auto san_cmd = replace_terminal_control(p.cmd);
 
 			if (not p_wide_cmd.contains(p.pid)) p_wide_cmd[p.pid] = ulen(san_cmd) != ulen(san_cmd, true);
 
@@ -2113,7 +2130,7 @@ namespace Proc {
 			if (not proc_tree) {
 				out += Mv::to(y+2+lc, x+1)
 					+ g_color + rjust(to_string(p.pid), 8) + ' '
-					+ c_color + ljust(p.name, prog_size, true) + ' ' + end
+					+ c_color + ljust(san_name, prog_size, true) + ' ' + end
 					+ (cmd_size > 0 ? g_color + ljust(san_cmd, cmd_size, true, p_wide_cmd[p.pid]) + Mv::to(y+2+lc, x+11+prog_size+cmd_size) + ' ' : "");
 			}
 			//? Tree view line
@@ -2123,12 +2140,18 @@ namespace Proc {
 				out += Mv::to(y+2+lc, x+1) + g_color + uresize(prefix_pid, width_left) + ' ';
 				width_left -= ulen(prefix_pid);
 				if (width_left > 0) {
-					out += c_color + uresize(p.name, width_left - 1) + end + ' ';
-					width_left -= (ulen(p.name) + 1);
+					out += c_color + uresize(san_name, width_left - 1) + end + ' ';
+					width_left -= (ulen(san_name) + 1);
 				}
 				if (width_left > 7) {
-					const string_view cmd = width_left > 40 ? rtrim(san_cmd) : p.short_cmd;
-					if (not cmd.empty() and cmd != p.name) {
+					string short_cmd;
+					string_view cmd;
+					if (width_left > 40) cmd = rtrim(san_cmd);
+					else {
+						short_cmd = replace_terminal_control(p.short_cmd);
+						cmd = string_view{short_cmd};
+					}
+					if (not cmd.empty() and cmd != san_name) {
 						out += g_color + '(' + uresize(string{cmd}, width_left - 3, p_wide_cmd[p.pid]) + ") ";
 						width_left -= (ulen(string{cmd}, true) + 3);
 					}
@@ -2163,7 +2186,7 @@ namespace Proc {
 			}();
 
 			out += (thread_size > 0 ? t_color + rjust(proc_threads_string, thread_size) + ' ' + end : "" )
-				+ g_color + ljust((cmp_greater(p.user.size(), user_size) ? p.user.substr(0, user_size - 1) + '+' : p.user), user_size) + ' '
+				+ g_color + ljust((cmp_greater(san_user.size(), user_size) ? san_user.substr(0, user_size - 1) + '+' : san_user), user_size) + ' '
 				+ m_color + rjust(mem_str, 5) + end + ' '
 				+ (is_selected or is_followed ? "" : Theme::c("inactive_fg")) + (show_graphs ? graph_bg * 5: "")
 				+ (p_graphs.contains(p.pid) ? Mv::l(5) + c_color + p_graphs.at(p.pid)({(p.cpu_p >= 0.1 and p.cpu_p < 5 ? 5ll : (long long)round(p.cpu_p))}, data_same) : "") + end + ' '
@@ -2237,6 +2260,15 @@ namespace Proc {
 		if (selected == 0 and selected_pid != 0) {
 			selected_pid = 0;
 			selected_name.clear();
+		}
+		if (selected == 0 && show_detailed && detailed.status != "Dead" && detailed.entry.start_id_valid) {
+			rendered_pid = static_cast<pid_t>(detailed.entry.pid);
+			rendered_start_id = detailed.entry.start_id;
+		}
+		{
+			std::lock_guard lock(selected_identity_mutex);
+			selected_process_pid = rendered_pid;
+			selected_process_start_id = rendered_start_id;
 		}
 		redraw = false;
 		return out + Fx::reset;
@@ -2362,7 +2394,7 @@ namespace Draw {
 
 			box = createBox(x, y, width, height, Theme::c("cpu_box"), true, (cpu_bottom ? "" : "cpu"), (cpu_bottom ? "cpu" : ""), 1);
 
-			auto& custom = Config::getS("custom_cpu_name");
+			const auto custom = replace_terminal_control(Config::getS("custom_cpu_name"));
 			static const bool hasCpuHz = not Cpu::get_cpuHz().empty();
 		#ifdef __linux__
 			static const bool freq_range = Config::getS("freq_mode") == "range";
@@ -2370,7 +2402,7 @@ namespace Draw {
 			static const bool freq_range = false;
 		#endif
 			const string cpu_title = uresize(
-					(custom.empty() ? Cpu::cpuName : custom),
+					replace_terminal_control(custom.empty() ? Cpu::cpuName : custom),
 					b_width - (Config::getB("show_cpu_freq") and hasCpuHz ? (freq_range ? 24 : 14) : 5)
 			);
 			box += createBox(b_x, b_y, b_width, b_height, "", false, cpu_title);
@@ -2418,8 +2450,8 @@ namespace Draw {
 				b_x_vec[i] = x_vec[i] + width - b_width - 1;
 				b_y_vec[i] = y_vec[i] + ceil((double)(height - 2 - b_height_vec[i]) / 2) + 1;
 
-				string name = Config::getS(std::string("custom_gpu_name") + (char)(shown_panels[i]+'0'));
-				if (name.empty()) name = gpu_names[shown_panels[i]];
+				string name = replace_terminal_control(Config::getS(std::string("custom_gpu_name") + (char)(shown_panels[i]+'0')));
+				if (name.empty()) name = replace_terminal_control(gpu_names[shown_panels[i]]);
 
 				box[i] += createBox(b_x_vec[i], b_y_vec[i], b_width, b_height_vec[i], "", false, name.substr(0, b_width-5));
 				b_height_vec[i] = height - 2;

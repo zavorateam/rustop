@@ -17,12 +17,35 @@ tab-size = 4
 */
 
 #include <sys/resource.h>
+#include <cerrno>
+#include <charconv>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
+#include <limits.h>
 #include <ranges>
 #include <regex>
+#include <signal.h>
 #include <string>
 #include <unordered_set>
+#include <unistd.h>
+
+#if defined(__linux__)
+# include <sys/syscall.h>
+# include <sys/types.h>
+#elif defined(__FreeBSD__)
+# include <sys/sysctl.h>
+# include <sys/user.h>
+#elif defined(__OpenBSD__)
+# include <sys/sysctl.h>
+# include <sys/proc.h>
+#elif defined(__NetBSD__)
+# include <sys/sysctl.h>
+# include <sys/proc.h>
+#elif defined(__APPLE__)
+# include <libproc.h>
+# include <sys/proc_info.h>
+#endif
 
 #include "btop_config.hpp"
 #include "btop_shared.hpp"
@@ -94,11 +117,129 @@ namespace Gpu {
 #endif
 
 namespace Proc {
-bool set_priority(pid_t pid, int priority) {
-  if (setpriority(PRIO_PROCESS, pid, priority) == 0) {
-    return true;
-  }
-  return false;
+std::mutex selected_identity_mutex;
+pid_t selected_process_pid = 0;
+uint64_t selected_process_start_id = 0;
+
+	bool parse_linux_start_id(std::string_view stat, uint64_t& start_id) {
+	const auto close = stat.rfind(')');
+	if (close == std::string_view::npos || close + 2 >= stat.size()) return false;
+	size_t offset = close + 2;
+	for (int index = 0; index <= 19; ++index) {
+			while (offset < stat.size() && stat[offset] == ' ') ++offset;
+			if (offset >= stat.size()) return false;
+		const auto end = stat.find(' ', offset);
+		const auto field_end = (end == std::string_view::npos ? stat.size() : end);
+		if (index == 19) {
+			const auto result = std::from_chars(stat.data() + offset, stat.data() + field_end, start_id);
+				return result.ec == std::errc{} && result.ptr == stat.data() + field_end && start_id != 0;
+		}
+			if (end == std::string_view::npos) return false;
+		offset = field_end + 1;
+	}
+	return false;
+}
+
+std::optional<uint64_t> read_start_id(pid_t pid) {
+	if (pid <= 0) return std::nullopt;
+#if defined(__linux__)
+	const string path = "/proc/" + std::to_string(pid);
+	const int dirfd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirfd < 0) return std::nullopt;
+	const int statfd = openat(dirfd, "stat", O_RDONLY | O_CLOEXEC);
+	close(dirfd);
+	if (statfd < 0) return std::nullopt;
+	char buffer[8192];
+	const auto count = read(statfd, buffer, sizeof(buffer));
+	close(statfd);
+		if (count <= 0 || count == static_cast<ssize_t>(sizeof(buffer))) return std::nullopt;
+	uint64_t token{};
+	if (!parse_linux_start_id(std::string_view(buffer, static_cast<size_t>(count)), token)) return std::nullopt;
+		return token == 0 ? std::nullopt : std::optional<uint64_t>{token};
+#elif defined(__FreeBSD__)
+	int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+	kinfo_proc info{}; size_t size = sizeof(info);
+	if (sysctl(mib, 4, &info, &size, nullptr, 0) != 0 || size != sizeof(info) || info.ki_pid != pid) return std::nullopt;
+	const auto token = static_cast<uint64_t>(info.ki_start.tv_sec) * 1'000'000ULL + info.ki_start.tv_usec;
+	return token == 0 ? std::nullopt : std::optional<uint64_t>{token};
+#elif defined(__OpenBSD__)
+	char errbuf[_POSIX2_LINE_MAX]{};
+	Shared::KvmPtr kd{kvm_openfiles(nullptr, nullptr, nullptr, KVM_NO_FILES, errbuf)};
+	if (!kd) return std::nullopt;
+	int count = 0;
+	const auto* info = kvm_getprocs(kd.get(), KERN_PROC_PID, pid, sizeof(kinfo_proc), &count);
+	if (info == nullptr || count != 1 || info[0].p_pid != pid || info[0].p_uvalid == 0) return std::nullopt;
+	const auto token = static_cast<uint64_t>(info[0].p_ustart_sec) * 1'000'000ULL + info[0].p_ustart_usec;
+	return token == 0 ? std::nullopt : std::optional<uint64_t>{token};
+#elif defined(__NetBSD__)
+	char errbuf[_POSIX2_LINE_MAX]{};
+	Shared::KvmPtr kd{kvm_openfiles(nullptr, nullptr, nullptr, KVM_NO_FILES, errbuf)};
+	if (!kd) return std::nullopt;
+	int count = 0;
+	const auto* info = kvm_getproc2(kd.get(), KERN_PROC_PID, pid, sizeof(kinfo_proc2), &count);
+	if (info == nullptr || count != 1 || info[0].p_pid != pid || info[0].p_uvalid == 0) return std::nullopt;
+	const auto token = static_cast<uint64_t>(info[0].p_ustart_sec) * 1'000'000ULL + info[0].p_ustart_usec;
+	return token == 0 ? std::nullopt : std::optional<uint64_t>{token};
+#elif defined(__APPLE__)
+	proc_bsdinfo info{};
+	if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != PROC_PIDTBSDINFO_SIZE || info.pbi_pid != static_cast<uint32_t>(pid)) return std::nullopt;
+	const auto token = static_cast<uint64_t>(info.pbi_start_tvsec) * 1'000'000ULL + info.pbi_start_tvusec;
+	return token == 0 ? std::nullopt : std::optional<uint64_t>{token};
+#else
+	return std::nullopt;
+#endif
+}
+
+std::optional<ProcessIdentity> cached_identity(pid_t pid) {
+	if (pid <= 0) return std::nullopt;
+	std::lock_guard lock(selected_identity_mutex);
+	if (selected_process_pid != pid || selected_process_start_id == 0) return std::nullopt;
+	return ProcessIdentity{pid, selected_process_start_id};
+}
+
+int send_signal(const ProcessIdentity& identity, int signal) {
+	if (identity.pid <= 0 || identity.start_id == 0) return ESTALE;
+#if defined(__linux__)
+#if defined(SYS_pidfd_send_signal)
+	const string path = "/proc/" + std::to_string(identity.pid);
+	const int dirfd = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dirfd < 0) return errno;
+	auto read_token = [&]() -> std::optional<uint64_t> {
+		const int fd = openat(dirfd, "stat", O_RDONLY | O_CLOEXEC);
+		if (fd < 0) return std::nullopt;
+		char buffer[8192]; const auto count = read(fd, buffer, sizeof(buffer)); close(fd);
+		uint64_t token{};
+		if (count <= 0 || count == static_cast<ssize_t>(sizeof(buffer))
+			|| !parse_linux_start_id(std::string_view(buffer, static_cast<size_t>(count)), token)) return std::nullopt;
+		return token == 0 ? std::nullopt : std::optional<uint64_t>{token};
+	};
+	const auto current = read_token();
+	if (!current || *current != identity.start_id) { close(dirfd); return ESTALE; }
+		// Linux accepts an open /proc/<pid> directory descriptor as a pidfd.
+		// It remains tied to the original PID object but does not prevent PID
+		// reuse; pidfd_send_signal() will never target a replacement process.
+	const int result = static_cast<int>(syscall(SYS_pidfd_send_signal, dirfd, signal, nullptr, 0));
+		const int error = result == 0 ? 0 : errno;
+	close(dirfd);
+		return error;
+#else
+		// Fail closed when build headers do not expose pidfd_send_signal.
+		return ENOSYS;
+#endif
+	#else
+	const auto fallback_start_id = read_start_id(identity.pid);
+	if (!fallback_start_id || *fallback_start_id != identity.start_id) return ESTALE;
+	return kill(identity.pid, signal) == 0 ? 0 : errno;
+	#endif
+}
+
+int set_priority(const ProcessIdentity& identity, int priority) {
+	if (identity.pid <= 0 || identity.start_id == 0) return ESTALE;
+	const auto current = read_start_id(identity.pid);
+	if (!current || *current != identity.start_id) return ESTALE;
+	// setpriority(2) accepts only a PID, so the check-to-syscall race cannot be
+	// closed atomically on any supported platform.
+	return ::setpriority(PRIO_PROCESS, identity.pid, priority) == 0 ? 0 : errno;
 }
 
 	void proc_sorter(vector<proc_info>& proc_vec, const string& sorting, bool reverse, bool tree) {

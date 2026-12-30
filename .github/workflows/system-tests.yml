@@ -1,0 +1,57 @@
+name: System tests
+
+on:
+  push:
+    branches:
+      - main
+      - "work/**"
+  pull_request: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: system-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux-system-tests:
+    name: Linux unit, CLI, PTY and graphical smoke
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install build and Python test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build g++ python3 python3-venv
+
+      - name: Configure with tests enabled
+        run: cmake -S . -B build -DBTOP_GPU=OFF -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug
+
+      - name: Build
+        run: cmake --build build --parallel 2 --verbose
+
+      - name: Unit and integration tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Install terminal emulator for graphical assertions
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check pyte==0.8.2
+
+      - name: CLI and TUI end-to-end test
+        run: .venv/bin/python tests/e2e/tui_smoke.py --binary build/btop --artifact-dir build/artifacts
+
+      - name: Upload graphical snapshot
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: btop-tui-snapshot
+          path: build/artifacts/btop-tui-smoke.svg
+          if-no-files-found: warn
+          retention-days: 7

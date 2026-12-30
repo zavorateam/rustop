@@ -345,12 +345,13 @@ struct engines *discover_engines(const char *device)
 		}
 
 		engines->num_engines++;
-		engines = realloc(engines, sizeof(struct engines) +
-				  engines->num_engines * sizeof(struct engine));
-		if (!engines) {
+			struct engines *resized_engines = realloc(engines, sizeof(struct engines) +
+									  engines->num_engines * sizeof(struct engine));
+			if (!resized_engines) {
 			ret = errno;
 			break;
 		}
+			engines = resized_engines;
 
 		ret = 0;
 	}

@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - main
+      - "work/**"
   pull_request: {}
 
 concurrency:
@@ -184,7 +185,7 @@ jobs:
           release: "15.1"
           envs: "COMPILER VENDOR VERSION STATIC STRIP"
           run: |
-            pkg install -y coreutils gmake ${COMPILER}
+            pkg install -y coreutils gmake rust ${COMPILER}
             if [ "${VENDOR}" == "llvm" ]; then
               export CXX="clang++${VERSION}"
               export LDFLAGS="-fuse-ld=lld"

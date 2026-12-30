@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - main
+      - "work/**"
   pull_request: {}
 
 concurrency:
@@ -90,10 +91,13 @@ jobs:
 
       - name: Configure
         run: |
-          cmake -B build -DBUILD_TESTING=OFF
+          cmake -B build -DBUILD_TESTING=ON -DBTOP_GPU=OFF
 
       - name: Build
         run: cmake --build build --verbose
+
+      - name: Run unit, CLI and PTY smoke tests
+        run: ctest --test-dir build --output-on-failure
 
   osx:
     name: macOS 26
@@ -115,10 +119,13 @@ jobs:
         run: |
           export CXX="$(brew --prefix llvm)/bin/clang++"
           export LDFLAGS="-L$(brew --prefix llvm)/lib/c++ -fuse-ld=$(brew --prefix lld)/bin/ld64.lld"
-          cmake -B build -DBUILD_TESTING=OFF
+          cmake -B build -DBUILD_TESTING=ON -DBTOP_GPU=OFF
 
       - name: Build
         run: cmake --build build --verbose
+
+      - name: Run unit, CLI and PTY smoke tests
+        run: ctest --test-dir build --output-on-failure
 
   freebsd:
     name: FreeBSD
@@ -139,9 +146,10 @@ jobs:
           copyback: false
           envs: "CMAKE_BUILD_TYPE CMAKE_COLOR_DIAGNOSTICS CMAKE_GENERATOR"
           run: |
-            pkg install -y cmake git ninja
-            cmake -B build -DBUILD_TESTING=OFF
+            pkg install -y cmake git ninja rust python3
+            cmake -B build -DBUILD_TESTING=ON -DBTOP_GPU=OFF
             cmake --build build --verbose
+            ctest --test-dir build --output-on-failure
 
   openbsd:
     name: OpenBSD
